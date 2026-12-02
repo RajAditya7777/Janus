@@ -67,7 +67,8 @@ export class BrowserSpeechToText implements SpeechToText {
   private restarts = 0;
 
   /** `continuous` keeps the mic open (hands-free); the browser still ends sessions on silence, so we restart. */
-  constructor(private readonly opts: { lang?: string; continuous?: boolean } = {}) {
+  /** `persistent` (wake word): keep restarting for as long as it's wanted, not just 20 times. */
+  constructor(private readonly opts: { lang?: string; continuous?: boolean; persistent?: boolean } = {}) {
     const w = typeof window !== "undefined" ? (window as any) : {};
     const Ctor: RecognitionCtor | undefined = w.SpeechRecognition ?? w.webkitSpeechRecognition;
     this.supported = Boolean(Ctor);
@@ -97,9 +98,10 @@ export class BrowserSpeechToText implements SpeechToText {
     rec.onend = () => {
       // Browsers end recognition after silence. Restart while the user still wants hands-free,
       // with a cap so a persistent failure can't spin.
-      if (this.wanted && this.opts.continuous && this.restarts < 20) {
+      if (this.wanted && this.opts.continuous && (this.opts.persistent || this.restarts < 20)) {
         this.restarts++;
-        setTimeout(() => this.wanted && this.safeStart(), 250);
+        // Back off a little if it keeps ending immediately, so a broken session can't spin.
+        setTimeout(() => this.wanted && this.safeStart(), Math.min(3_000, 250 + Math.max(0, this.restarts - 20) * 100));
         return;
       }
       this.wanted = false;

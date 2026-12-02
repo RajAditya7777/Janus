@@ -19,9 +19,13 @@ export interface Intent {
 
 export const INTENTS: [RegExp, Intent][] = [
   [/\b(book|schedule|set ?up|arrange|request)\b.*\b(demo|meeting|call)\b|\b(demo|meeting|call)\b.*\b(book|schedule)\b|\b(talk|speak) (to|with) (sales|the team|someone|a human)\b|\bbook (it|one|a slot)\b/i, { workflow: "book_demo" }],
-  [/\b(how (do|to) i fill|fill (the|this|in the) form|where do i (type|enter|put)|form help|show me the form)\b/i, { workflow: "form_help" }],
-  [/\b(show (me |us )?the demo|play the demo|demo game)\b/i, { workflow: "money_flow" }],
-  [/\b(money|cash) (flow|moves?|journey)\b|\bhow (does )?(the )?money (move|flow)|\border to cash\b|\bplay\b|\bgame\b|\bwalk me through (the )?flow\b|\bshow me how (it|janus) works\b/i, { workflow: "money_flow" }],
+  [/\b(how (do|to) i fill|fill (the|this|in the|out the) form|where do i (type|enter|put)|form help|custom (form|development|solution))\b/i, { workflow: "custom_form_help" }],
+  [/\b(show (me |us )?(a |the )?demo|demo please|i want (a|to see a) demo)\b/i, { workflow: "book_demo" }],
+  [/\b(how (does )?janus works?|how it works|how does it work|explain the platform|order to cash|walk me through (it|janus))\b/i, { workflow: "how_it_works" }],
+  [/\b(founders?|team|who (built|runs|is behind)|doctrine|mission|manifesto|north star)\b/i, { workflow: "doctrine_tour" }],
+  [/\b(investor|invest|investment memo)\b/i, { workflow: "investors_tour" }],
+  [/\b(money|cash) (flow|moves?|journey)\b|\bhow (does )?(the )?money (move|flow)|\bwalk me through (the )?flow\b|\bshow me how (it|janus) works\b/i, { workflow: "how_it_works" }],
+  [/\b(integrat\w*|cargowise|sap|xero|carriers?|maersk|msc|tms)\b/i, { workflow: "show_integrations" }],
   [/\b(tour|show me around|i'?m new|new here|overview of the (site|page)|guide me)\b/i, { workflow: "janus_tour" }],
   [/\b(leak|leakage|losing money|lose money|over ?budget|overcharg(e|ed|es)? (on|in) my)\b/i, { tool: "detect_money_leakage" }],
   [/\b(who owes|receivables?|unpaid|outstanding invoices?|owe us|owes me)\b/i, { tool: "list_receivables" }],
@@ -60,17 +64,21 @@ export async function planWithRules(utterance: string): Promise<CompanionReply> 
   const base = { engine: "rules" as const, toolCalls: [], cards: [] as Card[] };
 
   if (intent?.workflow) {
-    const params = intent.workflow === "book_demo" ? extractDemoParams(utterance) : {};
-    const speech =
-      intent.workflow === "book_demo"
-        ? "Let's book your demo. I'll open the form and help you fill it in."
-        : intent.workflow === "money_flow"
-          ? "Let's follow one shipment from order to cash. Watch the money move!"
-          : intent.workflow === "janus_tour"
-            ? "Quick tour! Follow me."
-            : intent.workflow === "form_help"
-              ? "Sure! I'll point at each box for you."
-            : "Let me pull up your live freight numbers.";
+    const params = intent.workflow === "book_demo" || intent.workflow === "custom_form_help" ? extractDemoParams(utterance) : {};
+    const SPEECH: Record<WorkflowId, string> = {
+      book_demo: "Sure! I'll open the Janus booking calendar and walk you through it.",
+      how_it_works: "Let me show you on the Platform page. Follow me!",
+      janus_tour: "Quick tour! Follow me.",
+      explain_intelligence: "Let me show you Freight Intelligence on the Platform page.",
+      explain_settlement: "Let me show you Freight Settlement on the Platform page.",
+      explain_finance: "Let me show you Freight Finance on the Platform page.",
+      show_integrations: "Let me take you to the Integrations page.",
+      doctrine_tour: "Let me take you to the Doctrine page.",
+      investors_tour: "Let me take you to the investors page.",
+      custom_form_help: "Sure! I'll point at each box of the form for you.",
+      live_freight_health: "Let me pull up your live freight numbers.",
+    };
+    const speech = SPEECH[intent.workflow];
     return CompanionReplySchema.parse({ ...base, speech, workflow: buildWorkflow(intent.workflow, params) });
   }
 

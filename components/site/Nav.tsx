@@ -1,18 +1,22 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { openBooking } from "@/lib/site/booking";
 import { IMG, Roll } from "./ui";
 
 const LINKS = [
-  { label: "Platform", href: "#platform", id: "nav-platform" },
-  { label: "Integrations", href: "#integrations", id: "nav-integrations" },
-  { label: "Doctrine", href: "#", id: "nav-doctrine" },
-  { label: "For Investors", href: "#", id: "nav-investors" },
+  { label: "Platform", href: "/platform", id: "nav-platform" },
+  { label: "Integrations", href: "/integrations", id: "nav-integrations" },
+  { label: "Doctrine", href: "/doctrine", id: "nav-doctrine" },
+  { label: "For Investors", href: "/investors", id: "nav-investors" },
 ];
 
 export function Nav() {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
+  const pathname = usePathname();
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 40);
@@ -27,19 +31,28 @@ export function Nav() {
     <>
       <header className={`nav${solid ? " scrolled" : ""}`}>
         <div className="wrap nav-inner">
-          <a href="#" className="nav-logo" aria-label="Janus home" data-companion="nav-logo">
+          <Link href="/" className="nav-logo" aria-label="Janus home" data-companion="nav-logo">
             <img className="light" src={IMG("H1aeOeW9fywnJNNVlJFdkn86d6k.svg")} alt="Janus" />
             <img className="dark" src={IMG("xoWMJ18sKAL5A7XLA7HDE13B9yA.svg")} alt="" />
-          </a>
+          </Link>
           <nav className="nav-links">
             {LINKS.map((l) => (
-              <a key={l.label} href={l.href} data-companion={l.id}>
+              <Link key={l.label} href={l.href} data-companion={l.id} className={pathname === l.href ? "current" : undefined}>
                 {l.label}
-              </a>
+              </Link>
             ))}
           </nav>
           <div className="nav-right">
-            <a href="#demo" className="btn-brand nav-cta t-mono" data-companion="nav-schedule-demo">
+            <a
+              href="#"
+              role="button"
+              className="btn-brand nav-cta t-mono"
+              data-companion="nav-schedule-demo"
+              onClick={(e) => {
+                e.preventDefault();
+                openBooking("dropdown");
+              }}
+            >
               <Roll>Schedule a Demo</Roll>
             </a>
             <button
@@ -62,9 +75,9 @@ export function Nav() {
       {open && (
         <div className="mobile-menu">
           {LINKS.map((l) => (
-            <a key={l.label} href={l.href} onClick={() => setOpen(false)}>
+            <Link key={l.label} href={l.href} onClick={() => setOpen(false)}>
               {l.label}
-            </a>
+            </Link>
           ))}
         </div>
       )}

@@ -11,13 +11,13 @@ import { useCompanion } from "./CompanionProvider";
 type Preset = { label: string; hint: string; journey?: WorkflowId; ask?: string; pdf?: true };
 
 const PRESETS: Preset[] = [
-  { label: "Show me the demo", hint: "60-second walkthrough", journey: "money_flow" },
-  { label: "Take the website tour", hint: "Products and platform", journey: "janus_tour" },
-  { label: "What does Janus do?", hint: "Short answer", ask: "What does Janus do?" },
-  { label: "Book a demo call", hint: "I'll help with the form", journey: "book_demo" },
-  { label: "Help me fill the form", hint: "Box by box", journey: "form_help" },
+  { label: "Show me a demo", hint: "Book a call, step by step", journey: "book_demo" },
+  { label: "How does Janus work?", hint: "Order to cash, on the Platform page", journey: "how_it_works" },
+  { label: "Take the website tour", hint: "The home page in a minute", journey: "janus_tour" },
+  { label: "What does Janus integrate with?", hint: "Systems, documents, carriers", journey: "show_integrations" },
+  { label: "Who is behind Janus?", hint: "The doctrine and founders", journey: "doctrine_tour" },
+  { label: "Help me fill the custom form", hint: "Box by box", journey: "custom_form_help" },
   { label: "Find my money leaks", hint: "Live freight data", ask: "Where am I losing money on my shipments?" },
-  { label: "My freight dashboard", hint: "Receivables and offers", journey: "live_freight_health" },
   { label: "Audit an invoice PDF", hint: "Upload a file", pdf: true },
 ];
 
@@ -27,7 +27,7 @@ const PRESETS: Preset[] = [
  * in its speech bubble, walking to the part of the page it is talking about.
  */
 export function CompanionPanel() {
-  const { panelOpen, setPanelOpen, petState, voice, toggleMic, setMuted, input, uploadPdf, startJourney, run } = useCompanion();
+  const { panelOpen, setPanelOpen, petState, voice, toggleMic, setMuted, setWake, input, uploadPdf, startJourney, run } = useCompanion();
   const fileRef = useRef<HTMLInputElement>(null);
   const level = useMicLevel();
 
@@ -121,6 +121,14 @@ export function CompanionPanel() {
             </span>
             {loadingModel && <span className="jd-progress" style={{ width: `${voice.model.progress * 100}%` }} />}
           </button>
+          <label className="jd-wake">
+            <span>
+              <b>Hands-free</b>
+              <em>Just say “Okay Jano” or “Hey Jano”, anywhere on the site</em>
+            </span>
+            <input type="checkbox" role="switch" checked={voice.wake} onChange={(e) => setWake(e.target.checked)} aria-label="Hands-free wake word" />
+            <i aria-hidden />
+          </label>
           {live && <p className="jd-live">“{live}”</p>}
           {voice.micError && <p className="jd-err">{voice.micError}</p>}
           {voice.engine === "local" && voice.model.state === "error" && <p className="jd-err">Voice couldn&apos;t load in this browser. Use the suggestions below.</p>}

@@ -1,21 +1,22 @@
 import type { Step, Workflow } from "./actions";
-import { SLOT_OPTIONS, VOLUME_OPTIONS } from "./registry";
 
 /**
- * Hand-authored Janus journeys. Each is a plain list of schema steps, audited before it runs.
- * Planners take params from the conversation (e.g. the name the visitor already said).
+ * Hand-authored journeys. Every step points at real content of the cloned janus.solutions pages,
+ * or opens the site's own booking calendar. The pet never opens pages or panels of its own.
  */
 
 export const WORKFLOW_IDS = [
-  "janus_tour",
-  "money_flow",
+  "how_it_works",
   "book_demo",
+  "janus_tour",
   "explain_intelligence",
   "explain_settlement",
   "explain_finance",
   "show_integrations",
+  "doctrine_tour",
+  "investors_tour",
+  "custom_form_help",
   "live_freight_health",
-  "form_help",
 ] as const;
 export type WorkflowId = (typeof WORKFLOW_IDS)[number];
 
@@ -23,78 +24,109 @@ export interface WorkflowParams {
   name?: string;
   email?: string;
   company?: string;
-  volume?: string;
-  slot?: string;
 }
-
-const closest = <T extends readonly string[]>(options: T, value?: string) =>
-  value ? options.find((o) => o.toLowerCase() === value.toLowerCase()) : undefined;
 
 export function buildWorkflow(id: WorkflowId, params: WorkflowParams = {}): Workflow {
   const w = (title: string, steps: Step[]): Workflow => ({ id, title, steps });
   switch (id) {
-    case "janus_tour":
-      return w("Janus in 60 seconds", [
-        { type: "point", target: "hero", say: "Janus is the financial operating system for global freight. Goods move, and Janus makes the money move just as fast." },
-        { type: "point", target: "product-intelligence", say: "One: Freight Intelligence. Messy carrier rates become clean rates and quotes, with your margin on every line." },
-        { type: "point", target: "product-settlement", say: "Two: Freight Settlement. Every carrier invoice is checked against your contract before you pay a cent." },
-        { type: "point", target: "product-finance", say: "Three: Freight Finance. Payments settle fast, and unpaid invoices turn into cash today." },
-        { type: "point", target: "order-to-cash", say: "Put together, it's order in, cash out, with Janus doing the busywork in the middle." },
-        { type: "point", target: "integrations", say: "And it plugs into what you already use: CargoWise, SAP, Xero, your inbox and the big carriers." },
-        { type: "point", target: "cta-schedule-demo", say: "That's Janus! Want the hands-on version? I can open the demo form for you." },
+    case "how_it_works":
+      return w("How Janus works", [
+        { type: "navigate_to_page", page: "platform" },
+        { type: "point", target: "platform-process", say: "This is how Janus works: one flow from the order to cash in the bank. Let me walk you through it." },
+        { type: "point", target: "proc-order", say: "It starts with the order from your customer." },
+        { type: "point", target: "proc-rates", say: "Rate management: carrier rates from emails, PDFs and portals land in one clean place." },
+        { type: "point", target: "proc-quoting", say: "Quoting: you quote from those rates, with your margin visible on every line." },
+        { type: "point", target: "proc-profit", say: "Shipment profitability: buy and sell rates meet, so you see the profit of every shipment." },
+        { type: "point", target: "proc-invoice", say: "Invoice generation: invoices go out, and carrier invoices are checked against what was agreed." },
+        { type: "point", target: "proc-payment", say: "Payment: money settles globally, fast and cheaper than bank rails." },
+        { type: "point", target: "proc-capital", say: "And working capital: unpaid invoices turn into cash today, instead of in sixty days." },
       ]);
-    case "money_flow":
-      return w("How the money moves", [{ type: "show", view: "money_flow" }]);
-    case "book_demo": {
-      const volume = closest(VOLUME_OPTIONS, params.volume);
-      const slot = closest(SLOT_OPTIONS, params.slot);
+    case "book_demo":
       return w("Book a demo", [
-        { type: "show", view: "demo_form", say: "Here's the demo form. I'll go field by field; you can type or just tell me." },
-        { type: "request_input", target: "demo-name", say: params.name ? `Your name: shall I put ${params.name}?` : "First, your full name?", suggestedValue: params.name },
-        { type: "request_input", target: "demo-email", say: params.email ? `Shall I use ${params.email}?` : "Your work email, so the team can reply.", suggestedValue: params.email },
-        { type: "request_input", target: "demo-company", say: params.company ? `Company: ${params.company}, right?` : "Which company are you with?", suggestedValue: params.company },
-        { type: "request_input", target: "demo-volume", say: volume ? `About ${volume} shipments a month?` : "Roughly how many shipments a month? Pick a range.", suggestedValue: volume },
-        { type: "request_input", target: "demo-slot", say: slot ? `${slot} works?` : "When suits you for a 30 minute call?", suggestedValue: slot },
-        { type: "stop_before_signing", target: "demo-submit", say: "All set! Check it over, then press Request demo yourself. I never send anything for you." },
+        { type: "show", view: "booking", say: "Here's the Janus booking calendar, the same one the demo buttons open." },
+        { type: "point", target: "cal-profile", say: "It's a 15 minute video call with Newton Davis, one of the co-founders." },
+        { type: "point", target: "cal-days", say: "First, pick a day here. The highlighted dates have free slots." },
+        { type: "wait_for_event", event: "cal_form", target: "cal-times", say: "Then click a time on the right. I'll wait." },
+        { type: "point", target: "cal-name", say: params.name ? `Type your name here: ${params.name}.` : "Now type your name in this box." },
+        { type: "point", target: "cal-email", say: params.email ? `Then your email, ${params.email}, here.` : "Then your email address here. The invite goes there." },
+        { type: "point", target: "cal-notes", say: "Add a note if you like, for example your lanes or what you want to see." },
+        { type: "stop_before_signing", target: "cal-confirm", say: "When it all looks right, press Confirm yourself. I never book for you." },
       ]);
-    }
+    case "janus_tour":
+      return w("Janus in a minute", [
+        { type: "navigate_to_page", page: "home" },
+        { type: "point", target: "hero", say: "Janus is the financial operating system for global freight. Goods move, and Janus makes the money move just as fast." },
+        { type: "point", target: "product-intelligence", say: "Freight Intelligence turns scattered carrier data into rates and accurate quotes." },
+        { type: "point", target: "product-settlement", say: "Freight Settlement audits every invoice before anything is paid." },
+        { type: "point", target: "product-finance", say: "Freight Finance moves money faster and unlocks cash tied up in open invoices." },
+        { type: "point", target: "order-to-cash", say: "Order, Janus, cash: Janus sits in the middle and removes the manual work." },
+        { type: "point", target: "integrations", say: "It plugs into the systems and carriers you already use." },
+        { type: "point", target: "nav-platform", say: "The Platform page shows how it all works, step by step. Just ask me how Janus works." },
+      ]);
     case "explain_intelligence":
       return w("Freight Intelligence", [
-        { type: "point", target: "product-intelligence", say: "Freight Intelligence reads rate sheets, emails, PDFs and carrier portals, and turns them into one clean rate library." },
-        { type: "point", target: "feature-rates", say: "Rates: FCL, LCL, NAC, FAK and spot, all searchable in one place." },
-        { type: "point", target: "feature-quotes", say: "Quotes: built in seconds, with your margin visible on every line." },
-        { type: "point", target: "feature-shipments", say: "Shipments: bookings become orders automatically, and profit is tracked per shipment." },
+        { type: "navigate_to_page", page: "platform" },
+        { type: "point", target: "platform-intelligence", say: "Freight Intelligence turns scattered rate data into profitable shipments." },
+        { type: "point", target: "intelligence-benefits", say: "Better conversion, protected margins, and no more manual rate work." },
+        { type: "point", target: "pf-rates", say: "Rates: FCL, LCL, NAC, FAK and spot rates, pulled from emails, PDFs, Excel and freight platforms." },
+        { type: "point", target: "pf-quotes", say: "Quotes come with full margin visibility, so you answer RFQs faster." },
+        { type: "point", target: "pf-shipments", say: "Shipments: bookings become orders automatically, synced with your TMS." },
       ]);
     case "explain_settlement":
       return w("Freight Settlement", [
-        { type: "point", target: "product-settlement", say: "Freight Settlement audits every carrier invoice against your contracted rates, surcharges and terms." },
-        { type: "point", target: "tab-settlement", say: "If a carrier bills 6,150 dollars on a 5,900 dollar contract, Janus flags the 250 dollar gap before you pay." },
-        { type: "call_tool", tool: "detect_money_leakage", args: {}, say: "On your live freight data, I found {{result.count}} shipments over budget, leaking {{result.total}} in total." },
+        { type: "navigate_to_page", page: "platform" },
+        { type: "point", target: "platform-settlement", say: "Freight Settlement controls freight spend with automated invoice audits." },
+        { type: "point", target: "settlement-benefits", say: "Fewer billing errors, no revenue leakage, and faster disputes." },
+        { type: "point", target: "pf-invoices", say: "Every incoming invoice is matched against rate confirmations, surcharges and agreements." },
       ]);
     case "explain_finance":
       return w("Freight Finance", [
-        { type: "point", target: "product-finance", say: "Freight Finance moves money faster: near-instant settlement, cheaper than bank wires." },
-        { type: "call_tool", tool: "get_financial_health", args: {}, say: "Right now there are {{result.count}} unpaid invoices worth {{result.total}}. That's cash stuck waiting." },
-        { type: "point", target: "tab-finance", say: "Janus can advance most of that today as working capital, so you don't wait 60 days to get paid." },
+        { type: "navigate_to_page", page: "platform" },
+        { type: "point", target: "platform-finance", say: "Freight Finance moves money as efficiently as you move freight." },
+        { type: "point", target: "finance-benefits", say: "Pay faster, access credit, and release cargo faster." },
+        { type: "point", target: "pf-payments", say: "Payments settle near-instantly, at lower cost than traditional rails." },
+        { type: "point", target: "pf-capital", say: "Working capital: open receivables become cash right away." },
       ]);
     case "show_integrations":
       return w("Integrations", [
-        { type: "point", target: "integrations", say: "Janus plugs into CargoWise, Descartes, SAP, Xero, HubSpot and more." },
-        { type: "point", target: "nav-integrations", say: "It reads documents straight from Gmail and Outlook, and pulls spot rates from Maersk, MSC, CMA CGM and others." },
+        { type: "navigate_to_page", page: "integrations" },
+        { type: "point", target: "int-systems", say: "Systems: Janus syncs with your TMS and core tools, like CargoWise, SAP, Xero and HubSpot." },
+        { type: "point", target: "int-documents", say: "Documents: invoices, manifests, bills of lading and more, straight from Outlook, Gmail, PDFs and Excel." },
+        { type: "point", target: "int-carriers", say: "Carriers: spot rates and live shipment events from Maersk, MSC, CMA CGM and others." },
+        { type: "point", target: "faq-1", say: "And no, Janus doesn't replace your TMS. It works alongside it." },
       ]);
-    case "form_help":
-      return w("How to fill the demo form", [
-        { type: "show", view: "demo_form", say: "Here's the demo form. Let me show you each box." },
-        { type: "point", target: "demo-name", say: "First box: type your full name here." },
-        { type: "point", target: "demo-email", say: "Then your work email, here. That's where the team replies." },
-        { type: "point", target: "demo-company", say: "Next, your company name goes in this box." },
-        { type: "point", target: "demo-volume", say: "Here, pick roughly how many shipments you move a month." },
-        { type: "point", target: "demo-slot", say: "And here, choose a time that suits you." },
-        { type: "stop_before_signing", target: "demo-submit", say: "Last, press Request demo yourself. Or say book a demo, and I'll fill it in with you." },
+    case "doctrine_tour":
+      return w("The Janus doctrine", [
+        { type: "navigate_to_page", page: "doctrine" },
+        { type: "point", target: "doctrine-north-star", say: "The north star: move freight and money globally, without borders." },
+        { type: "point", target: "doctrine-mission", say: "The mission: make every shipment profitable for freight forwarders." },
+        { type: "point", target: "doctrine-convictions", say: "Their convictions: finance belongs inside operations, and cash should move as fast as verified information." },
+        { type: "point", target: "doctrine-builders", say: "And the builders: Philipp, Newton and Tammo, the three co-founders." },
+      ]);
+    case "investors_tour":
+      return w("For investors", [
+        { type: "navigate_to_page", page: "investors" },
+        { type: "point", target: "investors-hero", say: "Global trade finance is slow and expensive, and Janus sees that as the opportunity." },
+        { type: "point", target: "investors-opportunity", say: "Investors get exposure to trade finance, priced from real invoice and shipment data." },
+        { type: "point", target: "investors-point-3", say: "Investments have defined tenors and predictable repayment cycles." },
+        { type: "point", target: "investors-memo", say: "You can request the investment memo here." },
+      ]);
+    case "custom_form_help":
+      return w("Custom development form", [
+        { type: "navigate_to_page", page: "platform" },
+        { type: "point", target: "platform-custom", say: "This is the custom development form. Janus builds bespoke automation for a few forwarders each year." },
+        { type: "request_input", target: "cf-name", say: params.name ? `Your full name goes here. Shall I put ${params.name}?` : "First box: type your full name here.", suggestedValue: params.name },
+        { type: "request_input", target: "cf-email", say: params.email ? `Your email here. Use ${params.email}?` : "Next, your email address here.", suggestedValue: params.email },
+        { type: "point", target: "cf-title", say: "Your job title goes here. It's optional." },
+        { type: "point", target: "cf-company", say: params.company ? `Your company, ${params.company}, goes here.` : "Your company name goes here." },
+        { type: "point", target: "cf-message", say: "Here, describe your freight operations and the problems you'd like to solve." },
+        { type: "point", target: "cf-consent", say: "Tick this if you'd like product updates. Totally your call." },
+        { type: "stop_before_signing", target: "cf-submit", say: "When you're ready, press Submit yourself." },
       ]);
     case "live_freight_health":
-      return w("Live freight health", [
-        { type: "show", view: "freight_dashboard", say: "Here's your live freight back office, read through the freight MCP." },
+      return w("Your freight numbers", [
+        { type: "call_tool", tool: "get_financial_health", args: {}, say: "You have {{result.count}} unpaid invoices worth {{result.total}}. That's cash waiting to be unlocked." },
+        { type: "call_tool", tool: "detect_money_leakage", args: {}, say: "And {{result.count}} shipments cost more than planned, {{result.total}} in total. Freight Settlement catches exactly that." },
       ]);
   }
 }

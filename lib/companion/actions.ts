@@ -21,8 +21,11 @@ export const BROWSER_CALLABLE_TOOLS = [
 ] as const;
 export type FreightTool = (typeof BROWSER_CALLABLE_TOOLS)[number];
 
-/** Companion-owned views the pet can open. They show information; none of them submits anything. */
-export const VIEWS = ["money_flow", "demo_form", "freight_dashboard"] as const;
+/** Site UI the pet can open: only the official booking calendar (the same one the demo buttons open). */
+export const VIEWS = ["booking"] as const;
+
+/** Progress the booking calendar reports: a day picked, a time picked (details form shown), booked. */
+export const CAL_EVENTS = ["cal_date", "cal_form", "cal_booked"] as const;
 export type View = (typeof VIEWS)[number];
 
 export const StepSchema = z.discriminatedUnion("type", [
@@ -46,6 +49,8 @@ export const StepSchema = z.discriminatedUnion("type", [
     say: Say,
     target: Target.optional(),
   }),
+  /** Wait until the visitor does something inside the booking calendar (pick a day, pick a time…). */
+  z.object({ type: z.literal("wait_for_event"), event: z.enum(CAL_EVENTS), target: Target.optional(), say: Say }),
   /** Wait until the user clicks the element themselves. The engine never clicks. */
   z.object({ type: z.literal("wait_for_user_action"), target: Target, say: Say }),
   /** Terminal safety step: the user presses the final button; the workflow ends here. */

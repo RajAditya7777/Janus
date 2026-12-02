@@ -30,7 +30,7 @@ const DOCK_WIDTH = 380;
  * sprinting), and when left alone it ambles about, sniffs, sits or lies down. No two trips repeat.
  */
 export function PetLayer() {
-  const { petState, target, bubble, bubbleCards, panelOpen, setPanelOpen, run, view, voice, startJourney, guide, toggleMic } = useCompanion();
+  const { page, petState, target, bubble, bubbleCards, panelOpen, setPanelOpen, run, view, voice, startJourney, guide, toggleMic } = useCompanion();
   const [viewport, setViewport] = useState({ width: 1280, height: 800 });
   const [targetRect, setTargetRect] = useState<Rect | null>(null);
   /** When the target sits inside a dialog (the demo form), the pup stands beside the dialog, not over other fields. */
@@ -85,11 +85,19 @@ export function PetLayer() {
     if (seen) return void setArrived(true);
     setArrived(false);
     const t1 = setTimeout(() => setArrived(true), 1_200);
-    const t2 = setTimeout(() => setReaction("flip"), 2_000);
-    const t3 = setTimeout(() => setReaction("wave"), 3_100);
-    const t4 = setTimeout(() => setIntro(true), 3_200);
-    const t5 = setTimeout(() => setReaction(null), 4_700);
-    return () => [t1, t2, t3, t4, t5].forEach(clearTimeout);
+    // Arrives, sits and waves hello with a raised paw, once the 3D pup is actually on screen
+    // (three.js loads after the page, so a fixed timer could fire before it exists).
+    const timers: ReturnType<typeof setTimeout>[] = [t1];
+    const started = Date.now();
+    const waitForPup = () => {
+      const ready = document.querySelector('[data-testid="companion-pet"] canvas');
+      if (!ready && Date.now() - started < 10_000) return void timers.push(setTimeout(waitForPup, 120));
+      timers.push(setTimeout(() => setReaction("hi"), 700));
+      timers.push(setTimeout(() => setIntro(true), 1_200));
+      timers.push(setTimeout(() => setReaction((r) => (r === "hi" ? null : r)), 3_000));
+    };
+    timers.push(setTimeout(waitForPup, 1_300));
+    return () => timers.forEach(clearTimeout);
   }, []);
   const dismissIntro = () => {
     setIntro(false);
@@ -113,7 +121,7 @@ export function PetLayer() {
       const node = document.querySelector<HTMLElement>(`[data-companion="${target}"]`);
       if (!node) return setTargetRect(null);
       const r = node.getBoundingClientRect();
-      const dlg = node.closest<HTMLElement>(".dmodal")?.getBoundingClientRect();
+      const dlg = node.closest<HTMLElement>(".cal-modal-frame, .cal-dropdown")?.getBoundingClientRect();
       setDialogRect((prev) => (!dlg ? null : prev && prev.x === dlg.x && prev.y === dlg.y && prev.width === dlg.width && prev.height === dlg.height ? prev : { x: dlg.x, y: dlg.y, width: dlg.width, height: dlg.height }));
       setTargetRect((prev) =>
         prev && Math.abs(prev.x - r.x) < 0.5 && Math.abs(prev.y - r.y) < 0.5 && prev.width === r.width && prev.height === r.height ? prev : { x: r.x, y: r.y, width: r.width, height: r.height },
@@ -317,7 +325,7 @@ export function PetLayer() {
   const react = () => {
     if (petState !== "idle") return;
     wakeUp();
-    const choices = REACTIONS.filter((r) => r !== lastReaction.current && r !== "yawn" && r !== "stretch");
+    const choices = REACTIONS.filter((r) => r !== lastReaction.current && r !== "yawn" && r !== "stretch" && r !== "flip");
     const next = choices[Math.floor(Math.random() * choices.length)]!;
     lastReaction.current = next;
     setReaction(next);
@@ -334,7 +342,9 @@ export function PetLayer() {
   const base = homePosition(viewport, PET);
   const floorY = viewport.height - PET.height - 8;
   const atTop = scroll.y < 260;
-  const home = atTop ? { x: base.x, y: viewport.width > 809 ? floorY - 112 : floorY } : wander ? { x: Math.min(wander.x, viewport.width - PET.width - 8), y: floorY - wander.dy } : { x: base.x, y: floorY };
+  // At the top of the home page it sits above the hero's "Speak with our team" card; on other pages'
+  // heroes the bottom-left corner is the free spot (the right side holds cards and buttons).
+  const home = atTop ? (page === "home" ? { x: base.x, y: viewport.width > 809 ? floorY - 112 : floorY } : { x: 12, y: floorY }) : wander ? { x: Math.min(wander.x, viewport.width - PET.width - 8), y: floorY - wander.dy } : { x: base.x, y: floorY };
   const parked = panelOpen && !placement ? { x: Math.max(8, viewport.width - DOCK_WIDTH - PET.width - 10), y: floorY } : null;
   const presenting = view && !placement ? { x: 8, y: floorY } : null;
   const pos = placement ?? presenting ?? parked ?? home;
@@ -524,10 +534,10 @@ export function PetLayer() {
                 className="primary"
                 onClick={() => {
                   dismissIntro();
-                  startJourney("money_flow");
+                  startJourney("how_it_works");
                 }}
               >
-                <Play size={13} fill="currentColor" /> Show me the demo
+                <Play size={13} fill="currentColor" /> How Janus works
               </button>
               <button
                 type="button"
@@ -567,7 +577,7 @@ export function PetLayer() {
       <AnimatePresence>
         {hover && !placement && !panelOpen && petState === "idle" && !intro && !view && (
           <motion.div className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ left: pos.x + PET.width / 2, top: pos.y + 6 }}>
-            <Mic size={12} /> {sleeping ? "Shh… tap to wake me" : `Tap to talk to ${PET_NAME}`}
+            <Mic size={12} /> {voice.wake ? `Say “Okay ${PET_NAME}”` : sleeping ? "Shh… tap to wake me" : `Tap to talk to ${PET_NAME}`}
           </motion.div>
         )}
       </AnimatePresence>

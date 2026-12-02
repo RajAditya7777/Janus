@@ -293,7 +293,8 @@ a {
 .nav.scrolled .nav-links a {
   color: var(--ink);
 }
-.nav-links a:hover {
+.nav-links a:hover,
+.nav-links a.current {
   opacity: 0.6;
 }
 .nav-logo {

@@ -1,4 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
+import Link from "next/link";
+import type { BookingMode } from "@/lib/site/booking";
+import { BookingLink } from "./Links";
 
 export const IMG = (name: string) => `/images/${name}`;
 
@@ -43,20 +46,40 @@ export function CircleArrow() {
 /** Blue circle + mono label link ("LEARN MORE", "SCHEDULE DEMO"). */
 export function ArrowLink({
   href = "#",
+  booking,
   children,
   color,
   style,
   ...rest
 }: {
   href?: string;
+  /** Open the demo calendar instead of navigating. */
+  booking?: BookingMode;
   children: ReactNode;
   color?: string;
   style?: CSSProperties;
 } & Record<`data-${string}`, string>) {
-  return (
-    <a href={href} className="arrow-link t-mono" style={{ color, ...style }} {...rest}>
+  const inner = (
+    <>
       <CircleArrow />
       <Roll>{children}</Roll>
+    </>
+  );
+  if (booking)
+    return (
+      <BookingLink mode={booking} className="arrow-link t-mono" style={{ color, ...style }} {...rest}>
+        {inner}
+      </BookingLink>
+    );
+  if (href.startsWith("/"))
+    return (
+      <Link href={href} className="arrow-link t-mono" style={{ color, ...style }} {...rest}>
+        {inner}
+      </Link>
+    );
+  return (
+    <a href={href} className="arrow-link t-mono" style={{ color, ...style }} {...rest}>
+      {inner}
     </a>
   );
 }

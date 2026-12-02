@@ -1,5 +1,20 @@
 # Jano, the Janus pet companion
 
+The site is a clone of every janus.solutions page: Home, Platform, Integrations, Doctrine, For Investors,
+Terms, Privacy and Imprint. "Schedule a Demo" opens the same Cal.com calendar as the live site.
+Jano only guides inside these pages and that calendar. It never opens pages, games or forms of its own.
+
+Journeys (`lib/companion/workflows.ts`):
+- **how_it_works:** Platform → the order-to-cash diagram, step by step.
+- **book_demo:** the official calendar, guiding you to pick a day, a time and fill your details. You press Confirm.
+- **janus_tour:** a tour of the home page.
+- **explain_intelligence / explain_settlement / explain_finance:** the matching Platform sections.
+- **show_integrations:** Integrations.
+- **doctrine_tour:** Doctrine.
+- **investors_tour:** For Investors.
+- **custom_form_help:** the Platform custom development form, box by box.
+- **live_freight_health:** your freight-mcp numbers.
+
 Jano is a 3D robot that lives on every page. It greets new visitors and explains Janus. It runs an
 interactive "follow one shipment" money-flow story, reads live freight data from freight-mcp, audits
 invoice PDFs and fills the demo form. It walks to real buttons and points at them, and you can talk to it.

@@ -52,7 +52,7 @@ export function ttsEngineFromEnv(env = process.env): TtsEngine {
  * or "Ming"). Measured on Indian-English clips: 16.3% → 9.2% word errors with whisper-large-v3.
  */
 export const STT_VOCABULARY =
-  "Hi Jano, what does Janus do? Show me Freight Intelligence, Freight Settlement and Freight Finance, the order to cash flow, invoice audits, receivables, working capital, and book a demo.";
+  "Okay Jano. Hey Jano, what does Janus do? Show me Freight Intelligence, Freight Settlement and Freight Finance, the order to cash flow, invoice audits, receivables, working capital, and book a demo.";
 
 export class VoiceProviderError extends Error {
   constructor(

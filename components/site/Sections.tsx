@@ -1,5 +1,8 @@
 import { ArrowLink, CircleArrow, Eyebrow, GridLines, IMG, Roll, Spinner } from "./ui";
 import { ServiceTabs } from "./ServiceTabs";
+import { BookingLink } from "./Links";
+import { FooterNav } from "./FooterNav";
+import Link from "next/link";
 
 /* ------------------------------------------------------------------ Hero */
 export function Hero() {
@@ -28,11 +31,11 @@ export function Hero() {
             Janus is the platform bridging freight intelligence, settlement, and finance for global forwarders
             and carriers.
           </p>
-          <a href="#platform" className="btn-brand hero-cta t-mono" data-companion="hero-see-how">
+          <Link href="/platform" className="btn-brand hero-cta t-mono" data-companion="hero-see-how">
             <Roll>See How It Works</Roll>
-          </a>
+          </Link>
         </div>
-        <a href="#demo" className="glass speak reveal" data-companion="hero-speak-team">
+        <BookingLink mode="modal" className="glass speak reveal" data-companion="hero-speak-team">
           <span className="avatars">
             <span>
               <img src={IMG("xjHAN2rZ7TjjP6aPB3k54MMmw.png")} alt="Smiling man" />
@@ -45,7 +48,7 @@ export function Hero() {
             Speak with our team
           </span>
           <CircleArrow />
-        </a>
+        </BookingLink>
       </div>
       <div className="hero-glow" data-glow="hero" aria-hidden>
         <img src={IMG("hDfxnGljYdGCeeNcqyuzZvDSxg.png")} alt="" />
@@ -124,7 +127,7 @@ export function Customers() {
             in your operations.
           </h2>
           <p className="t-lead">Rate data, invoice audits, and instant payment built for forwarders.</p>
-          <ArrowLink href="#platform" color="#3b3b33" data-companion="customers-learn-more">
+          <ArrowLink href="/platform" color="#3b3b33" data-companion="customers-learn-more">
             Learn More
           </ArrowLink>
         </div>
@@ -288,28 +291,20 @@ export function Footer() {
           <div className="footer-menu">
             <Eyebrow>Main pages</Eyebrow>
             <nav>
-              <a href="#" className="current">
-                Home
-              </a>
-              <a href="#platform">Platform</a>
-              <a href="#integrations">Integrations</a>
-              <a href="#">Manifesto</a>
-              <a href="#">For Investors</a>
+              <FooterNav />
             </nav>
           </div>
         </div>
         <div className="footer-bottom">
           <div>
             <div className="footer-legal">
-              <a href="#">Terms</a>
-              <a href="#">Privacy</a>
-              <a href="#">Imprint</a>
+              <FooterNav legal />
             </div>
             <p>© 2026 Janus Solutions.</p>
             <p style={{ opacity: 0.5 }}>All rights reserved.</p>
           </div>
           <div className="socials">
-            <a href="#" aria-label="LinkedIn">
+            <a href="https://www.linkedin.com/company/janussolutions/" target="_blank" rel="noreferrer" aria-label="LinkedIn">
               <svg width="18" height="18" viewBox="0 0 18 18">
                 <path
                   fill="#f8f8f3"
@@ -317,7 +312,7 @@ export function Footer() {
                 />
               </svg>
             </a>
-            <a href="#" aria-label="X">
+            <a href="https://x.com/tradejanus" target="_blank" rel="noreferrer" aria-label="X">
               <svg width="18" height="18" viewBox="0 0 18 18">
                 <path
                   fill="#f8f8f3"

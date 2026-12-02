@@ -503,7 +503,7 @@ export function Pet3D(props: Pet3DProps) {
       // Reactions
       const r = reactionRef.current;
       const re = r ? (now - r.start) / 1000 : 0;
-      const dur: Partial<Record<Reaction, number>> = { flip: 1.0, spin: 0.9, chase: 1.8, wave: 1.5, cheer: 1.4, hearts: 1.8, hop: 0.8, wiggle: 0.9, nod: 0.8, stretch: 1.8, yawn: 1.6, scratch: 1.6, shake: 0.9, bow: 1.4, sniff: 2.2, look: 2.4 };
+      const dur: Partial<Record<Reaction, number>> = { flip: 1.0, spin: 0.9, chase: 1.8, wave: 1.5, cheer: 1.4, hearts: 1.8, hop: 0.8, wiggle: 0.9, nod: 0.8, stretch: 1.8, yawn: 1.6, scratch: 1.6, shake: 0.9, bow: 1.4, sniff: 2.2, look: 2.4, hi: 2.2 };
       const rDur = r ? (dur[r.type] ?? 1) : 0;
       if (r && re > rDur) reactionRef.current = null;
       const on = (k: Reaction) => !!r && r.type === k && re <= rDur;
@@ -523,7 +523,7 @@ export function Pet3D(props: Pet3DProps) {
       crouch = lerp(crouch, asleep ? 1 : 0, 0.06);
       lie = lerp(lie, restPose === "lie" && !asleep ? 1 : 0, 0.05);
       crouch = Math.max(crouch, lie * 0.85);
-      sit = lerp(sit, on("scratch") || (st === "listening" && !moving) || st === "thinking" || restPose === "sit" ? 1 : 0, 0.08);
+      sit = lerp(sit, on("hi") || on("scratch") || (st === "listening" && !moving) || st === "thinking" || restPose === "sit" ? 1 : 0, 0.08);
       // A small forward lean as it brakes after a run, then it settles back.
       if (wasMoving && !moving) settle = 1;
       wasMoving = moving;
@@ -586,12 +586,17 @@ export function Pet3D(props: Pet3DProps) {
         fr!.pivot.rotation.x = lerp(fr!.pivot.rotation.x, -1.3 - Math.max(-0.4, Math.min(0.6, -Math.sin(a) * 0.6)) + Math.sin(t * 5) * 0.05, 0.5);
       }
       if (on("wave") || st === "hover") fr!.pivot.rotation.x = -2.0 + Math.sin(t * 16) * 0.35;
+      // "Hi!": paw raised high, waving side to side like a hand.
+      if (on("hi")) {
+        const lift = Math.min(1, re / 0.25) * Math.min(1, (rDur - re) / 0.3);
+        fr!.pivot.rotation.x = lerp(fr!.pivot.rotation.x, -2.55 * lift, 0.5);
+      }
       if (st === "celebrating" || on("cheer")) {
         fl!.pivot.rotation.x = -1.8 + Math.sin(t * 14) * 0.3;
         fr!.pivot.rotation.x = -1.8 - Math.sin(t * 14) * 0.3;
       }
       if (on("scratch")) br!.pivot.rotation.x = -0.4 + Math.sin(re * 32) * 0.4;
-      fr!.pivot.rotation.z = on("wave") || st === "hover" ? -0.3 : 0;
+      fr!.pivot.rotation.z = on("hi") ? -0.25 + Math.sin(re * 13) * 0.5 : on("wave") || st === "hover" ? -0.3 : 0;
 
       // ── Head: look at target / cursor, tilt when listening or thinking ──
       let hy = 0;
@@ -635,6 +640,11 @@ export function Pet3D(props: Pet3DProps) {
         hp = -0.08;
       }
       if (on("nod")) hp += Math.sin(re * 18) * 0.25;
+      if (on("hi")) {
+        hr = 0.2 + Math.sin(re * 3) * 0.05;
+        hp = -0.14;
+        hy = 0;
+      }
       if (on("yawn")) hp = -0.45 * Math.sin(k * Math.PI);
       if (on("scratch")) hr = 0.35;
       if (sit > 0.5 && st === "idle") hp -= 0.1;
@@ -695,6 +705,7 @@ export function Pet3D(props: Pet3DProps) {
       // Lip sync: the mouth moves only while the voice is actually playing, in a syllable rhythm.
       if (st === "speaking" && voicePlaying()) mo = 0.15 + Math.max(0, Math.sin(t * 15.5)) * 0.5 + Math.max(0, Math.sin(t * 6.3 + 1)) * 0.35;
       if (st === "hover" || st === "celebrating" || moving) mo = Math.max(mo, 0.55 + Math.sin(t * 14) * 0.1);
+      if (on("hi")) mo = Math.max(mo, 0.6);
       if (on("yawn")) mo = Math.sin(k * Math.PI) * 1.4;
       if (sinceWake < 0.8) mo = 0.9;
       mouth.scale.y = lerp(mouth.scale.y, 0.15 + mo * 0.6, 0.35);
@@ -719,7 +730,7 @@ export function Pet3D(props: Pet3DProps) {
               ? "dizzy"
               : on("chase") && k > 0.5
                 ? "dizzy"
-                : st === "hover" || on("wave") || on("hop") || on("bow") || on("scratch") || moving
+                : st === "hover" || on("hi") || on("wave") || on("hop") || on("bow") || on("scratch") || moving
                   ? "happy"
                   : "open";
       setEyes(expr);

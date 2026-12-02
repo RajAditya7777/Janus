@@ -17,7 +17,11 @@ import { VoiceActivityDetector } from "./voice-server";
  */
 
 const LIB = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js";
-const MODEL = "Xenova/whisper-base.en";
+/**
+ * base.en (~75 MB) by default. NEXT_PUBLIC_WHISPER_MODEL=Xenova/whisper-small.en (~250 MB) is
+ * noticeably better on Indian-English and other strong accents, at the cost of a bigger download.
+ */
+const MODEL = process.env.NEXT_PUBLIC_WHISPER_MODEL || "Xenova/whisper-base.en";
 
 const WORKER_SRC = `
 import { pipeline, env } from "${LIB}";
@@ -176,12 +180,13 @@ export class LocalSpeechToText implements SpeechToText {
   private turn = 0;
 
   /** continuous=false (default): one question per tap. The mic closes as soon as you stop talking. */
-  constructor(private readonly opts: { continuous?: boolean } = {}) {}
+  /** `transcribe`: send clips elsewhere (e.g. a server Whisper) instead of the in-browser model. */
+  constructor(private readonly opts: { continuous?: boolean; transcribe?: (samples: Float32Array, rate: number) => Promise<string> } = {}) {}
 
   async start() {
     if (!this.supported) return this.onError?.("unsupported");
     if (this.active) return;
-    preloadWhisper();
+    if (!this.opts.transcribe) preloadWhisper();
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (e) {
@@ -241,7 +246,7 @@ export class LocalSpeechToText implements SpeechToText {
     // One transcription at a time, in order.
     this.busy = this.busy.then(async () => {
       try {
-        const text = await transcribePcm(samples, rate);
+        const text = this.opts.transcribe ? fixAccentMishearings(await this.opts.transcribe(samples, rate)) : await transcribePcm(samples, rate);
         if (turn !== this.turn) return; // the visitor pressed stop meanwhile
         this.onInterim?.("");
         if (text) this.onFinal?.(text);
@@ -282,5 +287,24 @@ export class LocalSpeechToText implements SpeechToText {
 export function cleanTranscript(text: string): string {
   const t = text.replace(/\[[^\]]*\]|\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
   if (/^(thank you\.?|thanks for watching[.!]?|you\.?|\.+|bye\.?)$/i.test(t)) return "";
-  return t.replace(/\b(janice|janis|genus|jenus)\b/gi, "Janus").replace(/\b(jaano|juno|jana)\b/gi, "Jano");
+  return fixAccentMishearings(t);
+}
+
+/**
+ * Words speech models commonly mishear on this site, especially with an Indian-English accent
+ * (retroflex t/d, "v"/"w", dropped schwas). Each rule only fires in freight context, so ordinary
+ * speech is left alone.
+ */
+export function fixAccentMishearings(text: string): string {
+  return text
+    .replace(/\b(janice|janis|genus|jenus|jainas|jaynus|janes|jeanus|gen us|jan us)\b/gi, "Janus")
+    .replace(/\b(fright|fraight|freit|frate)(?=\s+(forward\w*|intelligence|settlement|finance|rates?|invoices?|data|operations?))/gi, "freight")
+    .replace(/\bsettle ?ment\b/gi, "settlement")
+    .replace(/\bcargo ?wise\b/gi, "CargoWise")
+    .replace(/\b(mersk|marsk|maersk line)\b/gi, "Maersk")
+    .replace(/\b(receive ?ables|receivable s)\b/gi, "receivables")
+    .replace(/\b(in voice|in-voice)(?=s?\b)/gi, "invoice")
+    .replace(/\b(demmo|dimo|deemo)\b/gi, "demo")
+    .replace(/\b(wark|vork)(?=ing capital)/gi, "work")
+    .replace(/\bwor?king capital\b/gi, "working capital");
 }

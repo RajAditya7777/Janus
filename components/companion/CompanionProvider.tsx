@@ -8,14 +8,44 @@ import { buildWorkflow, type WorkflowId } from "@/lib/companion/workflows";
 import { ELEMENTS, PAGES, getElement, pageForPath, validate, type ElementId, type PageId } from "@/lib/companion/registry";
 import { BrowserSpeechToText, BrowserTextToSpeech, isLikelyEcho, type SpeechToText, type TextToSpeech } from "@/lib/companion/voice";
 import { createVoiceEngines } from "@/lib/companion/voice-server";
-import { LocalSpeechToText, localWhisperSupported, onModelStatus, preloadWhisper, type ModelStatus } from "@/lib/companion/whisper-local";
+import { serverTranscribe } from "@/lib/companion/stt-server";
+import { LocalSpeechToText, fixAccentMishearings, localWhisperSupported, onModelStatus, preloadWhisper, type ModelStatus } from "@/lib/companion/whisper-local";
 import { setMicLevel } from "@/lib/companion/mic-level";
 import { readVisibleText } from "@/lib/companion/look";
 import { speechBegin, speechEnd, speechPart } from "@/lib/companion/speech-clock";
+import { WakeListener, parseWake } from "@/lib/companion/wake";
+import { petReact } from "@/lib/companion/page-reactions";
+import { CAL_STEP_EVENT, closeBooking, openBooking, type CalStep } from "@/lib/site/booking";
+
+/** Wait for the booking calendar to report a step (or a later one). Resolves false if it closes or the run is cancelled. */
+function waitForCal(want: CalStep, alive: () => boolean, timeoutMs = 10 * 60_000): Promise<boolean> {
+  const order: CalStep[] = ["ready", "date", "form", "booked"];
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener(CAL_STEP_EVENT, on);
+      clearInterval(poll);
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const on = (e: Event) => {
+      const step = (e as CustomEvent<{ step: CalStep }>).detail.step;
+      if (step === "closed") return finish(false);
+      if (order.indexOf(step) >= order.indexOf(want)) finish(true);
+    };
+    window.addEventListener(CAL_STEP_EVENT, on);
+    const poll = setInterval(() => !alive() && finish(false), 300);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+  });
+}
 
 const MUTE_KEY = "janus.pet.muted";
 /** Remembers that this browser has no working Web Speech service, so voice starts on local Whisper. */
 const STT_KEY = "janus.pet.stt";
+/** Hands-free "Okay Jano" is opt-in and remembered per visitor. */
+const WAKE_KEY = "janus.pet.wake";
 
 // ───────────────────────────── Types ─────────────────────────────
 
@@ -68,10 +98,13 @@ interface CompanionApi {
     handsFree: boolean;
     muted: boolean;
     micError: string | null;
-    /** "browser" = the browser's speech service, "local" = Whisper running in this tab. */
-    engine: "browser" | "local";
+    /** "browser" = the browser's speech service, "local" = Whisper in this tab, "server" = Whisper on a server (e.g. Colab GPU). */
+    engine: "browser" | "local" | "server";
     model: ModelStatus;
+    /** Hands-free wake word ("Okay Jano") is on. */
+    wake: boolean;
   };
+  setWake(on: boolean): void;
   toggleMic(): void;
   setMuted(m: boolean): void;
   /** Typed or spoken input: control commands are handled locally first, then the LLM. */
@@ -158,8 +191,18 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const [muted, setMutedState] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [sttSupported, setSttSupported] = useState(false);
-  const [sttEngine, setSttEngine] = useState<"browser" | "local">("browser");
+  const [sttEngine, setSttEngine] = useState<"browser" | "local" | "server">("browser");
+  const sttEngineRef = useRef(sttEngine);
+  sttEngineRef.current = sttEngine;
+  /** Server speech recognition stopped answering (e.g. the Colab session ended): use the in-browser model. */
+  const fallbackToLocalRef = useRef<() => void>(() => {});
   const [model, setModel] = useState<ModelStatus>({ state: "idle", progress: 0 });
+  const [wake, setWakeState] = useState(false);
+  const wakeRef = useRef<WakeListener | null>(null);
+  const handleWakeRef = useRef<(rest: string) => void>(() => {});
+  /** After "Okay Jano", the wake listener's next phrase is the question (until this time). */
+  const wakeQuestionUntil = useRef(0);
+  const [wakeQuestion, setWakeQuestion] = useState(false);
 
   const runRef = useRef<RunState | null>(null);
   const pageRef = useRef(page);
@@ -294,15 +337,38 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         return "next";
       }
       case "show": {
+        // The only thing the pet opens is the site's own booking calendar, like the demo buttons do.
         setTarget(null);
         setPanelOpen(false);
-        setView(step.view);
-        viewRef.current = step.view;
+        const ready = waitForCal("ready", alive, 12_000);
+        openBooking("modal");
         if (step.say && alive()) await speak(step.say, { state: "idle" });
-        await sleep(250);
+        await ready;
+        await sleep(300);
+        return "next";
+      }
+      case "wait_for_event": {
+        if (step.target) await focus(step.target);
+        const want: CalStep = step.event === "cal_date" ? "date" : step.event === "cal_form" ? "form" : "booked";
+        const r = runRef.current!;
+        commitRun({ ...r, index: i, status: "waiting_action" });
+        const happened = waitForCal(want, alive);
+        await speak(step.say, { state: "waiting" });
+        setPetState("waiting");
+        if (!(await happened)) {
+          if (alive()) cancel();
+          return "end";
+        }
+        if (!alive()) return "end";
+        setPetState("celebrating");
+        setBubble("Nice!");
+        await sleep(700);
         return "next";
       }
       case "point": {
+        // Pointing at a FAQ question also opens its answer, so the visitor can read it.
+        const faq = /^faq-(\d)$/.exec(step.target);
+        if (faq) window.dispatchEvent(new CustomEvent("janus:faq", { detail: { index: Number(faq[1]) - 1 } }));
         if (!(await focus(step.target))) return fail(`I can't find "${ELEMENTS[step.target].label}" right now. Say next to skip it, or stop.`);
         if (!alive()) return "next";
         await speak(step.say, { state: "pointing" });
@@ -343,6 +409,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         }
         if (!alive()) return "next";
         const line = renderTemplate(step.say, { result: data, fields: fieldValues() });
+        setBubbleCards(data.card ? [data.card] : []);
         addMessage("assistant", line, { cards: data.card ? [data.card] : undefined, meta: { tools: [{ tool: step.tool, ok: true, provenance: String(data.provenance ?? ""), ms: Number(data.ms ?? 0) }] } });
         await speak(line, { state: step.target ? "pointing" : "idle", log: false });
         await sleep(400);
@@ -723,7 +790,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const handleUtterance = useCallback(
     (raw: string, source: "voice" | "typed" = "voice") => {
-      const text = raw.trim();
+      // "Okay Jano, …" said into the open mic: the name is a greeting, not part of the question.
+      const named = parseWake(raw);
+      const text = (named.woke ? named.rest : raw).trim();
+      if (named.woke && !text) return void petReact("hi", "Yes?");
       if (!text) return;
       const speaking = speakingTextRef.current;
       const cmd = parseControlCommand(text);
@@ -777,9 +847,15 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         setMicLevel(0);
         setPanelOpen(false);
         voiceTurnRef.current = true;
-        handleUtteranceRef.current(t);
+        handleUtteranceRef.current(fixAccentMishearings(t));
       };
       rec.onError = (kind) => {
+        // The server Whisper (e.g. on Colab) is unreachable: carry on with the in-browser model.
+        if (kind === "other" && sttEngineRef.current === "server") {
+          fallbackToLocalRef.current();
+          setMicError("The cloud voice model is offline, so I'm using the in-browser one. Please say that again.");
+          return;
+        }
         // This browser can't reach a speech service (embedded browsers, Brave, Arc…): switch to
         // Whisper running locally in the tab, and keep listening without bothering the visitor.
         if ((kind === "network" || kind === "unsupported") && rec instanceof BrowserSpeechToText && localWhisperSupported()) {
@@ -816,6 +892,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       setSttEngine("local");
       return local;
     };
+    fallbackToLocalRef.current = () => {
+      if (sttEngineRef.current !== "server" || !localWhisperSupported()) return;
+      stt.current?.stop();
+      switchToLocal();
+    };
     const offModel = onModelStatus(setModel);
     let rememberedLocal = false;
     try {
@@ -833,9 +914,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         v.tts.muted = tts.current?.muted ?? false;
         tts.current = v.tts;
       }
-      if (v.kind.stt === "server" && !(stt.current instanceof LocalSpeechToText)) {
+      if (v.kind.stt === "server") {
+        // A server Whisper is configured (e.g. on a Colab GPU): best accuracy, no model in the browser.
         stt.current?.stop();
-        wire(v.stt);
+        wire(new LocalSpeechToText({ transcribe: serverTranscribe }));
+        setSttEngine("server");
       }
     });
     fetch("/api/companion")
@@ -856,6 +939,15 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       setPanelOpen(true);
       return;
     }
+    // Hands-free is on: its microphone is already open, so a tap just means "I'm asking now".
+    if (wake && wakeRef.current) {
+      if (wakeQuestionUntil.current) {
+        wakeQuestionUntil.current = 0;
+        setWakeQuestion(false);
+        setPetState((s) => (s === "listening" ? "idle" : s));
+      } else handleWakeRef.current("");
+      return;
+    }
     if (listening || handsFree || interim === "Transcribing…") {
       setHandsFree(false);
       stt.current.stop();
@@ -867,7 +959,105 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       stt.current.start();
       setPetState("listening");
     }
-  }, [handsFree, interim, listening, stopSpeaking]);
+  }, [handsFree, interim, listening, stopSpeaking, wake]);
+
+  // ── Hands-free wake word ──
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(WAKE_KEY) === "1") setWakeState(true);
+    } catch {
+      /* storage blocked: stays off */
+    }
+  }, []);
+
+  const setWake = useCallback((on: boolean) => {
+    setWakeState(on);
+    try {
+      localStorage.setItem(WAKE_KEY, on ? "1" : "0");
+    } catch {
+      /* per-visitor convenience only */
+    }
+  }, []);
+
+  // One background listener per speech engine, created only while the wake word is switched on.
+  useEffect(() => {
+    if (!wake) return;
+    const l = new WakeListener(sttEngine);
+    if (!l.supported) {
+      setMicError("Hands-free needs microphone support in this browser.");
+      setWake(false);
+      return;
+    }
+    l.onHeard = (raw) => {
+      const text = fixAccentMishearings(raw);
+      const named = parseWake(text);
+      if (named.woke) return handleWakeRef.current(named.rest);
+      if (Date.now() < wakeQuestionUntil.current) {
+        // The question after "Okay Jano".
+        wakeQuestionUntil.current = 0;
+        setWakeQuestion(false);
+        voiceTurnRef.current = true;
+        setPanelOpen(false);
+        handleUtteranceRef.current(text);
+      }
+    };
+    l.onInterim = (t) => {
+      if (t === "Transcribing…" && Date.now() < wakeQuestionUntil.current) setPetState("thinking");
+    };
+    l.onLevel = (level) => {
+      if (Date.now() < wakeQuestionUntil.current) setMicLevel(level);
+    };
+    l.onError = (kind) => {
+      if (kind === "other" && sttEngine === "server") return fallbackToLocalRef.current();
+      if (kind === "not-allowed") {
+        setMicError("Microphone access is blocked, so I can't listen for “Okay Jano”. Allow it in the address bar.");
+        setWake(false);
+      }
+    };
+    wakeRef.current = l;
+    return () => {
+      l.stop();
+      if (wakeRef.current === l) wakeRef.current = null;
+    };
+  }, [wake, sttEngine, setWake]);
+
+  // The wake listener steps aside while the question mic is open, so they never fight over the mic.
+  const questionOpen = listening || handsFree || interim === "Transcribing…";
+  useEffect(() => {
+    const l = wakeRef.current;
+    if (!l) return;
+    if (wake && !questionOpen) {
+      const t = setTimeout(() => l.start(), 350);
+      return () => clearTimeout(t);
+    }
+    l.stop();
+  }, [wake, questionOpen, sttEngine]);
+
+  handleWakeRef.current = (rest: string) => {
+    // Wake up (even from a nap), perk up and say hello.
+    petReact("hi", "Yes? I'm listening");
+    const words = rest.split(/\s+/).filter(Boolean).length;
+    if (words >= 2) {
+      // "Okay Jano, what does Janus do?" in one breath: answer it straight away.
+      voiceTurnRef.current = true;
+      setPanelOpen(false);
+      handleUtteranceRef.current(rest);
+      return;
+    }
+    // Just the name: the same open mic now listens for the question (for up to 10 seconds).
+    stopSpeaking();
+    wakeQuestionUntil.current = Date.now() + 10_000;
+    setWakeQuestion(true);
+    setPetState("listening");
+    setTimeout(() => {
+      if (wakeQuestionUntil.current && Date.now() >= wakeQuestionUntil.current) {
+        wakeQuestionUntil.current = 0;
+        setWakeQuestion(false);
+        setMicLevel(0);
+        setPetState((s) => (s === "listening" ? "idle" : s));
+      }
+    }, 10_200);
+  };
 
   // On-device voice: start the one-time model download as soon as the visitor opens the panel or
   // hovers the pup, so it is usually ready by the time they finish their first sentence.
@@ -885,20 +1075,14 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   }, [handleControl]);
 
   const closeView = useCallback(() => {
-    const closing = viewRef.current;
     setView(null);
     viewRef.current = null;
-    // Closing the demo form ends the demo walkthrough that was filling it.
-    if (closing === "demo_form" && runRef.current?.workflow.id === "book_demo") cancel();
-    else {
-      stopSpeaking();
-      goHome();
-    }
-  }, [cancel, goHome, stopSpeaking]);
+    closeBooking();
+  }, []);
 
   const openView = useCallback((v: View) => {
     setPanelOpen(false);
-    setView(v);
+    if (v === "booking") openBooking("modal");
   }, []);
 
   const api = useMemo<CompanionApi>(
@@ -916,7 +1100,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       panelOpen,
       setPanelOpen,
       engine,
-      voice: { sttSupported, listening, interim, handsFree, muted, micError, engine: sttEngine, model },
+      voice: { sttSupported, listening: listening || wakeQuestion, interim, handsFree, muted, micError, engine: sttEngine, model, wake },
+      setWake,
       toggleMic,
       setMuted,
       input: (text: string) => {
@@ -935,7 +1120,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       notifyFieldChange,
       setPageContext,
     }),
-    [page, petState, target, bubble, bubbleCards, messages, run, view, closeView, openView, panelOpen, engine, sttSupported, listening, interim, handsFree, muted, micError, sttEngine, model, toggleMic, setMuted, handleUtterance, uploadPdf, startWorkflow, speak, stopSpeaking, highlight, explain, fill, confirmOffer, completeStep, back, repeat, restart, cancel, retry, registerField, notifyFieldChange, setPageContext],
+    [page, petState, target, bubble, bubbleCards, messages, run, view, closeView, openView, panelOpen, engine, sttSupported, listening, interim, handsFree, muted, micError, sttEngine, model, wake, wakeQuestion, setWake, toggleMic, setMuted, handleUtterance, uploadPdf, startWorkflow, speak, stopSpeaking, highlight, explain, fill, confirmOffer, completeStep, back, repeat, restart, cancel, retry, registerField, notifyFieldChange, setPageContext],
   );
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;

@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./pages.css";
 import "@/components/companion/companion.css";
 import { CompanionProvider } from "@/components/companion/CompanionProvider";
 import { CompanionPanel } from "@/components/companion/Panel";
 import { PetLayer } from "@/components/companion/PetLayer";
-import { CompanionViews } from "@/components/companion/Views";
+import { Booking } from "@/components/site/Booking";
 
 export const metadata: Metadata = {
   title: "Janus - The Financial OS for Global Freight",
@@ -27,7 +28,7 @@ export default function RootLayout({
       <body>
         <CompanionProvider>
           {children}
-          <CompanionViews />
+          <Booking />
           <CompanionPanel />
           <PetLayer />
         </CompanionProvider>

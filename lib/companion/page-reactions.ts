@@ -3,9 +3,11 @@
  * without a browser. Fed by DOM events on registered elements and by `petReact()` from page code.
  */
 
-export const REACTIONS = ["wave", "hop", "spin", "wiggle", "cheer", "nod", "hearts", "flip", "chase", "bow", "stretch", "yawn", "scratch", "shake", "sniff", "look"] as const;
+export const REACTIONS = ["wave", "hop", "spin", "wiggle", "cheer", "nod", "hearts", "flip", "chase", "bow", "stretch", "yawn", "scratch", "shake", "sniff", "look", "hi"] as const;
 /** Tricks the pup does on its own when nobody needs it. */
-export const IDLE_TRICKS: Reaction[] = ["flip", "chase", "bow", "scratch", "shake", "spin", "stretch", "yawn", "hearts", "sniff", "look", "look"];
+export const IDLE_TRICKS: Reaction[] = ["hi", "chase", "bow", "scratch", "shake", "spin", "stretch", "yawn", "hearts", "sniff", "look", "hi"];
+/** Tricks the pup no longer does on its own (kept for compatibility). */
+export const RETIRED: Reaction[] = ["flip"];
 export type Reaction = (typeof REACTIONS)[number];
 
 export const PET_REACT_EVENT = "companion:react";
@@ -43,7 +45,7 @@ export function respondTo(e: PageEvent): PetResponse | null {
     case "tab-settlement":
       return { reaction: "wiggle", quip: "No more overcharges", visit: true };
     case "tab-finance":
-      return { reaction: "flip", quip: "Cash, faster!", visit: true };
+      return { reaction: "hi", quip: "Cash, faster!", visit: true };
     case "feature-rates":
     case "feature-quotes":
     case "feature-shipments":

@@ -29,6 +29,8 @@ export interface TextToSpeech {
   cancel(): void;
   /** Finish the sentence being spoken, then stop (never mid-word). Optional. */
   wrapUp?(): void;
+  /** Prepare a line's audio in the background so it starts without a pause. Optional. */
+  prefetch?(text: string, sentences?: number): void;
   readonly speaking: boolean;
 }
 

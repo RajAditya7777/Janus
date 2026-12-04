@@ -57,6 +57,7 @@ export function Nav() {
             </a>
             <button
               className="nav-burger"
+              data-companion="nav-menu"
               aria-label={open ? "Close menu" : "Open menu"}
               aria-expanded={open}
               onClick={() => setOpen((o) => !o)}
@@ -75,7 +76,7 @@ export function Nav() {
       {open && (
         <div className="mobile-menu">
           {LINKS.map((l) => (
-            <Link key={l.label} href={l.href} onClick={() => setOpen(false)}>
+            <Link key={l.label} href={l.href} data-companion={`${l.id}-m`} onClick={() => setOpen(false)}>
               {l.label}
             </Link>
           ))}

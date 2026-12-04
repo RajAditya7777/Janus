@@ -1,7 +1,7 @@
 import "server-only";
 import { CompanionReplySchema, type Card, type CompanionReply, type FreightTool, type View } from "@/lib/companion/actions";
 import { FAQ } from "@/lib/companion/knowledge";
-import { PET_NAME } from "@/lib/companion/registry";
+import { PET_NAME, type PageId } from "@/lib/companion/registry";
 import { buildWorkflow, type WorkflowId, type WorkflowParams } from "@/lib/companion/workflows";
 import { runFreightTool } from "../freight";
 
@@ -13,6 +13,10 @@ import { runFreightTool } from "../freight";
 
 export interface Intent {
   workflow?: WorkflowId;
+  /** go_to_page: the page to go to. */
+  page?: PageId;
+  /** A clear request that skips the model even though it is phrased as a question ("explain the X page"). */
+  fast?: boolean;
   tool?: FreightTool;
   view?: View;
 }
@@ -34,7 +38,37 @@ export const INTENTS: [RegExp, Intent][] = [
   [/\b(how many shipments|shipment stats?|my shipments)\b/i, { tool: "get_shipment_stats" }],
 ];
 
+/** "Take me to the investors page" (go there), as opposed to "explain the investors page" (the tour). */
+const GOTO = /\b(take|bring|get) (me|us)\b|\b(go|navigate|jump|head|switch|move|skip)( back)? to\b|\b(open|visit|show me)\b.*\bpage\b|\bopen (the )?(platform|integrations?|doctrine|investors?|terms|privacy|imprint|home)\b/i;
+const EXPLAIN = /\b(explain|tell me about|walk me through|what'?s (on|in)|what is (on|in)|describe|tour|guide me)\b/i;
+const PAGE_WORDS: [RegExp, PageId][] = [
+  [/\bplatform\b/i, "platform"],
+  [/\bintegrations?\b/i, "integrations"],
+  [/\bdoctrine\b/i, "doctrine"],
+  [/\binvest(or|ors|ment|ing)?s?\b/i, "investors"],
+  [/\bterms\b/i, "terms"],
+  [/\bprivacy\b/i, "privacy"],
+  [/\bimprint\b/i, "imprint"],
+  [/\bhome( ?page)?\b|\blanding\b|\bmain page\b/i, "home"],
+];
+
+export function detectGoto(utterance: string): PageId | null {
+  if (EXPLAIN.test(utterance) || !GOTO.test(utterance)) return null;
+  return PAGE_WORDS.find(([re]) => re.test(utterance))?.[1] ?? null;
+}
+
+/** "Explain the investors page" → that page's guided tour, straight away. */
+const PAGE_TOURS: Partial<Record<PageId, WorkflowId>> = { home: "janus_tour", platform: "platform_tour", integrations: "show_integrations", doctrine: "doctrine_tour", investors: "investors_tour" };
+
 export function detectIntent(utterance: string): Intent | null {
+  const page = detectGoto(utterance);
+  if (page) return { workflow: "go_to_page", page };
+  // "Explain the investors page", "walk me through the doctrine", "tell me about integrations".
+  if (EXPLAIN.test(utterance)) {
+    const tourOf = PAGE_WORDS.find(([re]) => re.test(utterance))?.[1];
+    const tour = tourOf && PAGE_TOURS[tourOf];
+    if (tour) return { workflow: tour, fast: true };
+  }
   return INTENTS.find(([re]) => re.test(utterance))?.[1] ?? null;
 }
 
@@ -64,9 +98,9 @@ export async function planWithRules(utterance: string): Promise<CompanionReply> 
   const base = { engine: "rules" as const, toolCalls: [], cards: [] as Card[] };
 
   if (intent?.workflow) {
-    const params = intent.workflow === "book_demo" || intent.workflow === "custom_form_help" ? extractDemoParams(utterance) : {};
+    const params = intent.workflow === "book_demo" || intent.workflow === "custom_form_help" ? extractDemoParams(utterance) : intent.page ? { page: intent.page } : {};
     const SPEECH: Record<WorkflowId, string> = {
-      book_demo: "Sure! I'll open the Janus booking calendar and walk you through it.",
+      book_demo: "On my way to book your demo!",
       how_it_works: "Let me show you on the Platform page. Follow me!",
       janus_tour: "Quick tour! Follow me.",
       explain_intelligence: "Let me show you Freight Intelligence on the Platform page.",
@@ -75,6 +109,8 @@ export async function planWithRules(utterance: string): Promise<CompanionReply> 
       show_integrations: "Let me take you to the Integrations page.",
       doctrine_tour: "Let me take you to the Doctrine page.",
       investors_tour: "Let me take you to the investors page.",
+      go_to_page: "On my way!",
+      platform_tour: "Let me walk you through the Platform page.",
       custom_form_help: "Sure! I'll point at each box of the form for you.",
       live_freight_health: "Let me pull up your live freight numbers.",
     };

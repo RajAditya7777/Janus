@@ -15,13 +15,15 @@ import { serverTranscribe } from "./stt-server";
  * The name by sound, not spelling: recognisers have never seen "Jano", so it comes back as Jenna,
  * Geno, Gino, Juno, Janu, Yano, Jonah… Anything shaped j/g/y + vowel + n (+ vowel) after a greeting counts.
  */
-const NAME = "(?:(?:j|g|y|dj)[aeiouy]{1,2}h?r?n{1,2}[aeiouy]{0,2}h?(?:'s)?|jan ?oh?|john ?oh)";
-const GREETING = "(?:ok(?:ay)?|o\\.?k\\.?|hey|hi|hii|hai|hello|hallo|helo)";
+const NAME = "(?:(?:j|g|y|dj|ch|sh|z)[aeiouy]{1,2}h?r?n{1,2}[aeiouy]{0,2}h?(?:'s)?|jan[ -]?oh?|john[ -]?oh?|jean[ -]?o)";
+const GREETING = "(?:ok(?:ay)?|o\\.?k\\.?|hey|hay|hei|heya|hi|hii|hai|hiya|hello|hallo|helo|hullo|hulo|yo)";
 const WAKE_RE = new RegExp(`\\b${GREETING}[\\s,.!-]*${NAME}\\b[\\s,.!?-]*`, "i");
+/** Just the name, as the first word and said on its own ("Jano." / "Jano, what is Janus?"). */
+const NAME_ONLY_RE = new RegExp(`^\\W*${NAME}(?:[,.!?]+\\s*|\\s*$)`, "i");
 
 /** "Okay Jano, what does Janus do?" → { woke: true, rest: "what does Janus do?" } */
 export function parseWake(text: string): { woke: boolean; rest: string } {
-  const m = WAKE_RE.exec(text);
+  const m = WAKE_RE.exec(text) ?? NAME_ONLY_RE.exec(text);
   if (!m) return { woke: false, rest: "" };
   return { woke: true, rest: text.slice(m.index + m[0].length).trim() };
 }

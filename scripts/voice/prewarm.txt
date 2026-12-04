@@ -1,0 +1,19 @@
+# Lines the pet says most, generated once in the background at server start.
+Which day would you like?
+Tell me, like the tenth of December, or click one yourself.
+I'm listening.
+Let me help you book!
+On my way to book your demo!
+Now your name.
+Tell me, first and last, or type it yourself and say done.
+Now your email.
+Say it like name at gmail dot com, or type it yourself and say done.
+Would you like to add additional notes or anything?
+Say yes or no, or type them yourself and say done.
+OK, what should I write?
+Would you like to confirm and book this?
+OK, confirming the booking.
+The invite is on its way to your email.
+Is that right?
+No problem.
+Sure, take your time.

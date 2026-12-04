@@ -80,3 +80,23 @@ export function homePosition(viewport: { width: number; height: number }, pet: {
 export function needsScroll(target: Rect, viewport: { height: number }, padding = 80) {
   return target.y < padding || target.y + Math.min(target.height, 200) > viewport.height - padding;
 }
+
+/** The voice panel's width, and where the pup stands beside it. */
+export const DOCK_WIDTH = 380;
+export const parkedX = (viewportWidth: number, petWidth: number) => Math.max(8, viewportWidth - DOCK_WIDTH - petWidth - 10);
+
+
+/** Beside an open dialog, level with the field it is showing, on the side with more room. */
+export function besideDialog(target: Rect, dialog: Rect, viewport: { width: number; height: number }, pet: { width: number; height: number }): Placement {
+  const roomRight = viewport.width - (dialog.x + dialog.width);
+  const roomLeft = dialog.x;
+  const right = roomRight >= pet.width + 8;
+  const left = roomLeft >= pet.width + 8;
+  // A wide dialog (the booking calendar is 80% of the screen): stand at the screen edge on the side
+  // nearer the thing it shows, overlapping only the dialog's margin, level with that thing.
+  const nearRight = target.x + target.width / 2 > dialog.x + dialog.width / 2;
+  const x = right || left ? (right ? dialog.x + dialog.width + 6 : dialog.x - pet.width - 6) : nearRight ? viewport.width - pet.width - 4 : 4;
+  const y = clamp(target.y + target.height / 2 - pet.height / 2, 8, viewport.height - pet.height - 8);
+  const angle = (Math.atan2(target.y + target.height / 2 - (y + pet.height / 2), target.x + target.width / 2 - (x + pet.width / 2)) * 180) / Math.PI;
+  return { x, y, side: right || (!left && nearRight) ? "right" : "left", angle };
+}

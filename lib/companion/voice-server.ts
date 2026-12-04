@@ -24,8 +24,8 @@ export class VoiceActivityDetector {
   ) {}
 
   /** Feed one frame's RMS level; returns what happened in this frame. */
-  push(level: number, frameMs: number): "idle" | "start" | "speaking" | "end" {
-    if (level >= this.opts.threshold) {
+  push(level: number, frameMs: number, threshold = this.opts.threshold): "idle" | "start" | "speaking" | "end" {
+    if (level >= threshold) {
       this.speechMs += frameMs;
       this.silenceMs = 0;
       if (!this.speaking && this.speechMs >= this.opts.minSpeechMs) {
@@ -193,6 +193,27 @@ export function splitForSpeech(text: string, minChars = 28): string[] {
 export class ServerTextToSpeech implements TextToSpeech {
   readonly supported = typeof window !== "undefined" && typeof Audio !== "undefined";
   muted = false;
+  /** Rendered sentences, so lines prepared ahead of time play the moment they are needed. */
+  private audio = new Map<string, Promise<Blob>>();
+
+  private fetchAudio(t: string): Promise<Blob> {
+    const have = this.audio.get(t);
+    if (have) return have;
+    const p = fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: t }) }).then((res) => {
+      if (!res.ok) throw new Error(`tts ${res.status}`);
+      return res.blob();
+    });
+    this.audio.set(t, p);
+    p.catch(() => this.audio.delete(t));
+    if (this.audio.size > 80) this.audio.delete(this.audio.keys().next().value!);
+    return p;
+  }
+
+  /** Get a line ready in the background (its first sentences), so it starts without a pause later. */
+  prefetch(text: string, sentences = 2) {
+    if (this.muted || !text.trim()) return;
+    for (const part of splitForSpeech(text).slice(0, sentences)) this.fetchAudio(part).catch(() => {});
+  }
   private resolveCurrent: (() => void) | null = null;
   private abort: AbortController | null = null;
   private readonly fallback = new BrowserTextToSpeech();
@@ -220,15 +241,7 @@ export class ServerTextToSpeech implements TextToSpeech {
     // Where each piece starts in the original line (pieces are the line's sentences, space-joined).
     const offsets = parts.reduce<number[]>((acc, p, i) => [...acc, i ? acc[i - 1]! + parts[i - 1]!.length + 1 : 0], []);
     const render = (t: string) => {
-      const p = fetch("/api/tts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: t }),
-        signal: abort.signal,
-      }).then((res) => {
-        if (!res.ok) throw new Error(`tts ${res.status}`);
-        return res.blob();
-      });
+      const p = this.fetchAudio(t);
       p.catch(() => {}); // a prefetch abandoned by cancel() must not surface as an unhandled rejection
       return p;
     };

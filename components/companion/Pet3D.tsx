@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { petMotion } from "@/lib/companion/pet-motion";
 import type { PetState } from "./CompanionProvider";
 import type { Reaction } from "@/lib/companion/page-reactions";
 import { voicePlaying } from "@/lib/companion/speech-clock";
@@ -13,10 +14,10 @@ export interface Pet3DProps {
   state: PetPose;
   /** Direction to the element being pointed at, in screen degrees (0 = right, 90 = down). */
   lookAngle: number | null;
-  /** Direction to the cursor while idle. */
-  gazeAngle: number | null;
-  /** Travel direction while walking or running. */
-  heading: 1 | -1;
+  /** Direction to the cursor (degrees), updated without re-rendering; null = no cursor. */
+  gazeRef: { readonly current: number | null };
+  /** Whether the pup may follow the cursor right now (idle or listening). */
+  gazeOn: boolean;
   reaction: Reaction | null;
   sleeping: boolean;
   /** 0..1, mic level while the visitor talks. */
@@ -469,8 +470,8 @@ export function Pet3D(props: Pet3DProps) {
     let wasAsleep = false;
     let wokeAt = -10_000;
     let frame = 0;
+    let disposed = false;
     let last = performance.now();
-    let gait = 0;
     let lie = 0;
     let settle = 0; // lean that decays after stopping
     let wasMoving = false;
@@ -492,18 +493,32 @@ export function Pet3D(props: Pet3DProps) {
       last = now;
       const t = now / 1000;
       const p = propsRef.current;
+      const gazeAngle = p.gazeOn ? p.gazeRef.current : null;
       const calm = p.reduceMotion ? 0.3 : 1;
       const st = p.state;
       const asleep = p.sleeping && st === "idle";
       if (wasAsleep && !asleep) wokeAt = now;
       wasAsleep = asleep;
       const sinceWake = (now - wokeAt) / 1000;
-      const moving = st === "moving" || st === "running";
+      // Locomotion comes from the physics (lib/companion/locomotion.ts), not from the pet's mood:
+      // the legs move exactly as fast as the pup really travels, so its feet never slide.
+      const m = petMotion.frame;
+      const speed = m.speed;
+      const airborne = m.phase === "air";
+      const moving = speed > 6 || airborne;
+      const running = moving && m.gait === "gallop";
+      const trotting = moving && m.gait === "trot";
+      const gait = m.stride * Math.PI * 2;
+      const effort = Math.min(1, speed / 440);
+      // Crouch before a jump, and the knees absorbing the landing.
+      const spring01 = m.phase === "crouch" ? Math.sin((m.phaseT * Math.PI) / 2) : m.phase === "land" ? Math.sin(((1 - m.phaseT) * Math.PI) / 2) * 0.85 : 0;
+      // Rising (+1) … falling (-1) while in the air.
+      const rise = airborne ? Math.max(-1, Math.min(1, -m.vy / 1100)) : 0;
 
       // Reactions
       const r = reactionRef.current;
       const re = r ? (now - r.start) / 1000 : 0;
-      const dur: Partial<Record<Reaction, number>> = { flip: 1.0, spin: 0.9, chase: 1.8, wave: 1.5, cheer: 1.4, hearts: 1.8, hop: 0.8, wiggle: 0.9, nod: 0.8, stretch: 1.8, yawn: 1.6, scratch: 1.6, shake: 0.9, bow: 1.4, sniff: 2.2, look: 2.4, hi: 2.2 };
+      const dur: Partial<Record<Reaction, number>> = { flip: 1.0, spin: 0.9, chase: 1.8, wave: 1.5, cheer: 1.4, hearts: 1.8, hop: 0.8, wiggle: 0.9, nod: 0.8, stretch: 1.8, yawn: 1.6, scratch: 1.6, shake: 0.9, bow: 1.4, sniff: 2.2, look: 2.4, hi: 2.2, tap: 1.2 };
       const rDur = r ? (dur[r.type] ?? 1) : 0;
       if (r && re > rDur) reactionRef.current = null;
       const on = (k: Reaction) => !!r && r.type === k && re <= rDur;
@@ -511,8 +526,13 @@ export function Pet3D(props: Pet3DProps) {
 
       // ── Facing: profile when travelling, toward the target when pointing, front otherwise ──
       let yawT = 0;
-      if (moving) yawT = p.heading * 1.2;
+      if (moving || m.phase === "turn") {
+        // Side-on when walking across; turned away when walking up the page, toward you when walking down.
+        const up = airborne || speed < 1 ? 0 : Math.max(-1, Math.min(1, -m.vy / speed));
+        yawT = m.facing * (up > 0 ? 1.2 + up * 0.95 : 1.2 * (1 + up * 0.55));
+      }
       else if (p.lookAngle != null) yawT = Math.cos((p.lookAngle * Math.PI) / 180) * 0.7;
+      else if (gazeAngle != null && !asleep) yawT = Math.cos((gazeAngle * Math.PI) / 180) * 0.35; // the body turns a little toward the cursor too
       else if (asleep) yawT = 0.35;
       if (on("chase")) yawT = k * Math.PI * 4 * (p.reduceMotion ? 0 : 1);
       yaw = on("chase") ? yawT : lerpAngle(yaw, yawT, moving ? 0.18 : 0.1);
@@ -529,15 +549,16 @@ export function Pet3D(props: Pet3DProps) {
       wasMoving = moving;
       settle = Math.max(0, settle - dt * 2.2);
       bow = lerp(bow, on("bow") || on("stretch") ? Math.sin(k * Math.PI) : 0, 0.2);
-      body.rotation.x = -sit * 0.38 + bow * 0.42 + crouch * 0.05 + Math.sin(settle * Math.PI) * 0.12 + (moving ? Math.sin(gait * 2) * 0.04 : 0);
-      const restY = -crouch * 0.28 - sit * 0.1 - bow * 0.12;
+      body.rotation.x =
+        -sit * 0.38 + bow * 0.42 + crouch * 0.05 + Math.sin(settle * Math.PI) * 0.12 * Math.max(0.3, effort) + (moving && !airborne ? Math.sin(gait * 2) * (running ? 0.07 : 0.03) : 0) - rise * 0.32 + spring01 * 0.08;
+      const restY = -crouch * 0.28 - sit * 0.1 - bow * 0.12 - spring01 * 0.16;
 
       // ── Vertical motion: breathing, gait bounce, hops, flips ──
-      gait += dt * (st === "running" ? 15 : st === "moving" ? 11 : 0);
       let y = restY;
       const breathe = Math.sin(t * (asleep ? 1.3 : 2.4)) * (asleep ? 0.015 : 0.02);
       body.scale.set(1 + breathe * 0.6, 1 + breathe, 1 + breathe * 0.4);
-      if (moving) y += Math.abs(Math.sin(gait)) * 0.12 * calm;
+      // Each footfall lifts the body a little: barely at a walk, more at a trot, a lot at a gallop.
+      if (moving && !airborne) y += Math.abs(Math.sin(gait)) * (running ? 0.13 : trotting ? 0.07 : 0.03) * calm;
       const hopping = on("hop") || on("cheer") || on("hearts") || on("flip") || on("wave");
       if (hopping) y += Math.sin(Math.min(1, k * 1.15) * Math.PI) * (on("flip") ? 1.0 : 0.5) * calm;
       if (st === "celebrating") y += Math.abs(Math.sin(t * 7)) * 0.25 * calm;
@@ -547,30 +568,35 @@ export function Pet3D(props: Pet3DProps) {
       root.rotation.y = on("spin") ? easeInOut(k) * Math.PI * 2 * (p.reduceMotion ? 0 : 1) : 0;
       // Weight shift while standing: a slow sway from one side to the other.
       const sway = st === "idle" && !moving && !asleep ? Math.sin(t * 0.6) * 0.025 : 0;
-      root.rotation.z = on("shake") ? Math.sin(re * 40) * 0.12 * (1 - k) : on("wiggle") ? Math.sin(re * 22) * 0.14 * (1 - k) : lerp(root.rotation.z, moving ? -p.heading * 0.06 + Math.sin(gait) * 0.03 : sway, 0.1);
+      root.rotation.z = on("shake") ? Math.sin(re * 40) * 0.12 * (1 - k) : on("wiggle") ? Math.sin(re * 22) * 0.14 * (1 - k) : lerp(root.rotation.z, moving ? -m.facing * 0.06 * effort + Math.sin(gait) * 0.02 : sway, 0.1);
+      // Squash on take-off and landing, a slight stretch in the air.
+      root.scale.set(1 + spring01 * 0.06, 1 - spring01 * 0.1 + (airborne ? 0.04 : 0), 1 + spring01 * 0.06);
 
-      // ── Legs ──
-      const running = st === "running";
-      const amp = (running ? 0.95 : 0.55) * calm;
-      if (moving && running) {
-        // Gallop: front legs together, back legs together, half a beat apart.
-        fl!.pivot.rotation.x = Math.sin(gait) * amp;
-        fr!.pivot.rotation.x = Math.sin(gait + 0.35) * amp;
-        bl!.pivot.rotation.x = Math.sin(gait + Math.PI) * amp;
-        br!.pivot.rotation.x = Math.sin(gait + Math.PI + 0.35) * amp;
-      } else {
-        // Trot: diagonal pairs.
-        const sw = moving ? Math.sin(gait) * amp : 0;
-        fl!.pivot.rotation.x = sw;
-        br!.pivot.rotation.x = sw;
-        fr!.pivot.rotation.x = -sw;
-        bl!.pivot.rotation.x = -sw;
-      }
-      // Paws lift on the forward swing instead of sliding.
+      // ── Legs: a real footfall pattern for each gait ──
+      // Order: front-left, front-right, back-left, back-right. Offsets are fractions of one stride.
+      //   walk  : 4-beat (back-left, front-left, back-right, front-right), always 3 feet down
+      //   trot  : diagonal pairs move together
+      //   gallop: front pair then back pair, each slightly staggered
+      const offsets = running ? [0, 0.08, 0.5, 0.58] : trotting ? [0, 0.5, 0.5, 0] : [0.25, 0.75, 0, 0.5];
+      const amp = (running ? 0.95 : trotting ? 0.62 : 0.3 + 0.2 * Math.min(1, speed / 115)) * calm;
+      const lift = running ? 0.075 : trotting ? 0.055 : 0.035;
       legs.forEach(({ pivot }, i) => {
-        const ph = running ? gait + (i < 2 ? 0 : Math.PI) + (i % 2) * 0.35 : gait + (i === 0 || i === 3 ? 0 : Math.PI);
-        pivot.position.y = -0.2 + (moving ? Math.max(0, Math.cos(ph)) * (running ? 0.07 : 0.045) : 0);
+        if (airborne) {
+          // In the air: front legs reach forward as it rises and reach down to land; back legs push back.
+          pivot.rotation.x = i < 2 ? -0.5 - rise * 0.45 : 0.45 + rise * 0.4;
+          pivot.position.y = -0.2 + 0.05;
+          return;
+        }
+        const ph = gait + offsets[i]! * Math.PI * 2;
+        pivot.rotation.x = moving ? Math.sin(ph) * amp : 0;
+        // The paw lifts only on the forward swing; on the ground it stays planted.
+        pivot.position.y = -0.2 + (moving ? Math.max(0, Math.cos(ph)) * lift : 0);
       });
+      // Bent knees when crouching to jump or absorbing a landing.
+      fl!.pivot.rotation.x -= spring01 * 0.45;
+      fr!.pivot.rotation.x -= spring01 * 0.45;
+      bl!.pivot.rotation.x += spring01 * 0.7;
+      br!.pivot.rotation.x += spring01 * 0.7;
       // lie down: legs fold forward / back
       fl!.pivot.rotation.x += -crouch * 1.25 - bow * 1.0;
       fr!.pivot.rotation.x += -crouch * 1.25 - bow * 1.0;
@@ -580,13 +606,18 @@ export function Pet3D(props: Pet3DProps) {
       fl!.pivot.rotation.x += sit * 0.38;
       fr!.pivot.rotation.x += sit * 0.38;
       // pointing paw, waving, scratching
-      const pointing = p.lookAngle != null && (st === "pointing" || st === "speaking" || st === "waiting");
+      const pointing = !moving && p.lookAngle != null && (st === "pointing" || st === "speaking" || st === "waiting");
       if (pointing) {
         const a = (p.lookAngle! * Math.PI) / 180;
         fr!.pivot.rotation.x = lerp(fr!.pivot.rotation.x, -1.3 - Math.max(-0.4, Math.min(0.6, -Math.sin(a) * 0.6)) + Math.sin(t * 5) * 0.05, 0.5);
       }
       if (on("wave") || st === "hover") fr!.pivot.rotation.x = -2.0 + Math.sin(t * 16) * 0.35;
       // "Hi!": paw raised high, waving side to side like a hand.
+      // "Tap": lifts a front paw slowly, presses it down on the link (at 0.6 s), then lifts it off.
+      if (on("tap")) {
+        const press = re < 0.45 ? -1.75 * (re / 0.45) : re < 0.65 ? -1.75 + ((re - 0.45) / 0.2) * 1.1 : re < 0.9 ? -0.65 - ((re - 0.65) / 0.25) * 0.8 : -1.45 * Math.max(0, (rDur - re) / 0.3);
+        fr!.pivot.rotation.x = lerp(fr!.pivot.rotation.x, press, 0.45);
+      }
       if (on("hi")) {
         const lift = Math.min(1, re / 0.25) * Math.min(1, (rDur - re) / 0.3);
         fr!.pivot.rotation.x = lerp(fr!.pivot.rotation.x, -2.55 * lift, 0.5);
@@ -602,11 +633,11 @@ export function Pet3D(props: Pet3DProps) {
       let hy = 0;
       let hp = asleep ? 0.45 : 0;
       let hr = 0;
-      const angle = p.lookAngle ?? (st === "idle" ? p.gazeAngle : null);
+      const angle = p.lookAngle ?? (st === "idle" || st === "listening" ? gazeAngle : null);
       if (angle != null && !asleep && !moving) {
         const a = (angle * Math.PI) / 180;
-        hy = Math.cos(a) * (p.lookAngle != null ? 0.25 : 0.5);
-        hp = Math.sin(a) * 0.35;
+        hy = Math.cos(a) * (p.lookAngle != null ? 0.25 : 0.62);
+        hp = Math.sin(a) * 0.42;
       }
       if (st === "listening") {
         hr = 0.28 + p.voiceLevel * 0.1;
@@ -623,7 +654,7 @@ export function Pet3D(props: Pet3DProps) {
         hr = 0.1;
       }
       // Idle glances: now and then it looks somewhere else for a moment.
-      if (st === "idle" && !asleep && !moving && p.gazeAngle == null) {
+      if (st === "idle" && !asleep && !moving && gazeAngle == null) {
         if (now > glance.until + 1500 && Math.random() < dt * 0.4) glance = { yaw: (Math.random() - 0.5) * 1.1, pitch: (Math.random() - 0.6) * 0.4, until: now + 900 + Math.random() * 1400 };
         if (now < glance.until) {
           hy += glance.yaw;
@@ -640,6 +671,7 @@ export function Pet3D(props: Pet3DProps) {
         hp = -0.08;
       }
       if (on("nod")) hp += Math.sin(re * 18) * 0.25;
+      if (on("tap")) hp += Math.max(0, Math.sin(((re - 0.35) / 0.5) * Math.PI)) * 0.22 * (re > 0.35 && re < 0.85 ? 1 : 0); // looks down at its paw as it presses
       if (on("hi")) {
         hr = 0.2 + Math.sin(re * 3) * 0.05;
         hp = -0.14;
@@ -739,8 +771,8 @@ export function Pet3D(props: Pet3DProps) {
         const lid = st === "error" ? 0.6 : st === "thinking" ? 0.8 : 1;
         openEyes.forEach(({ e, ir, pupil }) => {
           e.scale.set(wide, wide * blink * lid, wide);
-          const lx = Math.cos(((angle ?? 90) * Math.PI) / 180) * (angle != null ? 0.018 : 0);
-          const ly = st === "thinking" ? 0.03 : -Math.sin(((angle ?? 90) * Math.PI) / 180) * (angle != null ? 0.015 : 0);
+          const lx = Math.cos(((angle ?? 90) * Math.PI) / 180) * (angle != null ? 0.028 : 0);
+          const ly = st === "thinking" ? 0.03 : -Math.sin(((angle ?? 90) * Math.PI) / 180) * (angle != null ? 0.022 : 0);
           ir.position.x = pupil.position.x = lx;
           ir.position.y = pupil.position.y = ly;
         });
@@ -793,9 +825,29 @@ export function Pet3D(props: Pet3DProps) {
 
       renderer.render(scene, camera);
     };
-    frame = requestAnimationFrame(loop);
+    // Compile every material's shader up front, off the main thread where the GPU allows, including
+    // the hidden ones (hearts, stars, Zzz, other eyes). Otherwise each compiles mid-animation the
+    // first time it shows and the page stutters exactly while the visitor is scrolling.
+    let started = false;
+    const start = () => {
+      if (started || disposed) return;
+      started = true;
+      frame = requestAnimationFrame(loop);
+    };
+    const hidden: THREE.Object3D[] = [];
+    scene.traverse((o) => {
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+    });
+    const compiled = renderer.compileAsync(scene, camera);
+    hidden.forEach((o) => (o.visible = false));
+    compiled.then(start, start);
+    setTimeout(start, 1_500);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(frame);
       const geos = new Set<THREE.BufferGeometry>();
       const mats = new Set<THREE.Material>();

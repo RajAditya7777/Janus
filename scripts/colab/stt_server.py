@@ -89,9 +89,12 @@ server = textwrap.dedent(
                 f.write(data)
                 f.flush()
                 audio = f.name
+        # The browser already cuts each clip to the speech, so the extra voice filter is only for long
+        # recordings: on a short "Jano" it can throw away the whole word.
+        long_clip = not isinstance(audio, str) and len(audio) > 16000 * 4
         segments, _ = model.transcribe(
             audio, language=language or "en", initial_prompt=prompt or None,
-            beam_size=5, vad_filter=True, temperature=temperature,
+            beam_size=5, vad_filter=long_clip, temperature=temperature,
         )
         text = " ".join(s.text.strip() for s in segments).strip()
         return {{"text": text}}

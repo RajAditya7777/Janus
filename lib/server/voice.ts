@@ -33,14 +33,16 @@ export function voiceConfigFromEnv(env = process.env): VoiceConfig | null {
 
 /**
  * Which text-to-speech engine serves /api/tts:
+ * - "clone": Jano's own cloned voice from the local F5-TTS server (npm run voice); falls back to "say" while it is busy;
  * - "say": macOS's built-in voice (fast, local, no key; for running on a Mac);
  * - "provider": an OpenAI-compatible speech API (needs TTS_MODEL and a key; for deployments);
  * - null: off, the browser speaks with its own voice.
  */
-export type TtsEngine = "provider" | "say" | null;
+export type TtsEngine = "provider" | "say" | "clone" | null;
 
 export function ttsEngineFromEnv(env = process.env): TtsEngine {
   const choice = env.TTS_ENGINE || (env.TTS_MODEL ? "provider" : "off");
+  if (choice === "clone") return "clone";
   if (choice === "say") return process.platform === "darwin" ? "say" : null;
   if (choice === "provider") return voiceConfigFromEnv(env)?.ttsModel ? "provider" : null;
   return null;

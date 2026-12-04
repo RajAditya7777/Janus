@@ -171,7 +171,9 @@ export class LocalSpeechToText implements SpeechToText {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private node: ScriptProcessorNode | null = null;
-  private vad = new VoiceActivityDetector({ threshold: 0.02, minSpeechMs: 160, endSilenceMs: 700, maxUtteranceMs: 20_000 });
+  private vad: VoiceActivityDetector;
+  /** Background noise level, learned while nobody is speaking (a fan, traffic, an AC). */
+  private noiseFloor = 0.008;
   private active = false;
   private preroll: Float32Array[] = [];
   private clip: Float32Array[] | null = null;
@@ -181,7 +183,10 @@ export class LocalSpeechToText implements SpeechToText {
 
   /** continuous=false (default): one question per tap. The mic closes as soon as you stop talking. */
   /** `transcribe`: send clips elsewhere (e.g. a server Whisper) instead of the in-browser model. */
-  constructor(private readonly opts: { continuous?: boolean; transcribe?: (samples: Float32Array, rate: number) => Promise<string> } = {}) {}
+  constructor(private readonly opts: { continuous?: boolean; transcribe?: (samples: Float32Array, rate: number) => Promise<string> } = {}) {
+    // Always-on listening keeps clips short, so a wake word in a noisy room is still heard quickly.
+    this.vad = new VoiceActivityDetector({ threshold: 0.02, minSpeechMs: 160, endSilenceMs: 700, maxUtteranceMs: opts.continuous ? 8_000 : 20_000 });
+  }
 
   async start() {
     if (!this.supported) return this.onError?.("unsupported");
@@ -196,6 +201,17 @@ export class LocalSpeechToText implements SpeechToText {
     this.active = true;
     this.onStateChange?.(true);
     this.ctx = new AudioContext();
+    // Chrome may start audio suspended until the visitor clicks or types; resume as soon as it can.
+    if (this.ctx.state === "suspended") {
+      void this.ctx.resume().catch(() => {});
+      const kick = () => {
+        void this.ctx?.resume().catch(() => {});
+        window.removeEventListener("pointerdown", kick);
+        window.removeEventListener("keydown", kick);
+      };
+      window.addEventListener("pointerdown", kick);
+      window.addEventListener("keydown", kick);
+    }
     const rate = this.ctx.sampleRate;
     const source = this.ctx.createMediaStreamSource(this.stream);
     // ScriptProcessor is deprecated but universally available and needs no separate module file.
@@ -209,7 +225,14 @@ export class LocalSpeechToText implements SpeechToText {
       for (const v of data) sum += v * v;
       const rms = Math.sqrt(sum / data.length);
       this.onLevel?.(Math.min(1, rms * 8));
-      const ev = this.vad.push(rms, frameMs);
+      // Learn the room's background noise only from frames that are clearly not speech, and let it
+      // rise slowly (fall quickly), so the start of a soft "Hey Jano" never raises the bar on itself.
+      const threshold = Math.max(0.018, Math.min(0.09, this.noiseFloor * 2.4));
+      if (!this.clip && rms < threshold) {
+        const k = rms > this.noiseFloor ? 0.015 : 0.08;
+        this.noiseFloor = this.noiseFloor * (1 - k) + rms * k;
+      }
+      const ev = this.vad.push(rms, frameMs, threshold);
       if (this.clip) this.clip.push(data);
       else {
         this.preroll.push(data);
@@ -239,8 +262,14 @@ export class LocalSpeechToText implements SpeechToText {
     this.node.connect(mute).connect(this.ctx.destination);
   }
 
-  private finish(samples: Float32Array, rate: number) {
-    if (samples.length < rate * 0.4) return; // under 0.4 s: a click, not words
+  private finish(clip: Float32Array, rate: number) {
+    if (clip.length < rate * 0.4) return; // under 0.4 s: a click, not words
+    // A little silence on both sides: speech models drop very short words (a quick "Jano") that
+    // start or end right at the edge of the recording.
+    const lead = Math.round(rate * 0.35);
+    const tail = Math.round(rate * 0.35);
+    const samples = new Float32Array(lead + clip.length + tail);
+    samples.set(clip, lead);
     const turn = this.turn;
     this.onInterim?.("Transcribing…");
     // One transcription at a time, in order.

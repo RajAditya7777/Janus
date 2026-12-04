@@ -15,7 +15,12 @@ import { readVisibleText } from "@/lib/companion/look";
 import { speechBegin, speechEnd, speechPart } from "@/lib/companion/speech-clock";
 import { WakeListener, parseWake } from "@/lib/companion/wake";
 import { petReact } from "@/lib/companion/page-reactions";
-import { CAL_STEP_EVENT, closeBooking, openBooking, type CalStep } from "@/lib/site/booking";
+import { waitForPet } from "@/lib/companion/pet-motion";
+import { BOOKING_EVENT, CAL_STEP_EVENT, assumeCalStep, closeBooking, driveBooking, isCalReady, openBooking, pointCalendar, type BookingMode, type CalStep } from "@/lib/site/booking";
+import {
+  addDaysYmd, cleanNotes, fetchSlots, hasBookingIntent, isNo, isYes, parseSpelledLetters, saysBookNow, looseSlot, parseBookingDate, pickOrdinal, parseBookingTime, parseSpokenEmail, parseSpokenName, pickSlot,
+  sayDate, sayEmail, sayTime, sayUpcoming, todayYmd, wantsChange, type Slot, type SpokenTime,
+} from "@/lib/companion/booking-voice";
 
 /** Wait for the booking calendar to report a step (or a later one). Resolves false if it closes or the run is cancelled. */
 function waitForCal(want: CalStep, alive: () => boolean, timeoutMs = 10 * 60_000): Promise<boolean> {
@@ -41,11 +46,38 @@ function waitForCal(want: CalStep, alive: () => boolean, timeoutMs = 10 * 60_000
   });
 }
 
+/** One spoken booking: the pet collects day, time, name and email by voice and fills the calendar as it goes. */
+interface BookConv {
+  phase: "date" | "name" | "confirm_name" | "email" | "confirm_email" | "notes_ask" | "notes" | "confirm_book" | "done";
+  tz: string;
+  busy: boolean;
+  date?: string;
+  time?: SpokenTime;
+  slots?: Slot[];
+  slot?: Slot;
+  dayShown?: boolean;
+  name?: string;
+  pendingName?: string;
+  nameShown?: boolean;
+  notes?: string;
+  notesShown?: boolean;
+  notesDone?: boolean;
+  email?: string;
+  pendingEmail?: string;
+  emailShown?: boolean;
+  /** The visitor clicked a day / a time / typed a field themselves: the pup can't see which, so it moves on. */
+  manualDay?: boolean;
+  manualSlot?: boolean;
+  nameDone?: boolean;
+  emailDone?: boolean;
+}
+
 const MUTE_KEY = "janus.pet.muted";
 /** Remembers that this browser has no working Web Speech service, so voice starts on local Whisper. */
 const STT_KEY = "janus.pet.stt";
 /** Hands-free "Okay Jano" is opt-in and remembered per visitor. */
-const WAKE_KEY = "janus.pet.wake";
+/** Hands-free is on unless the visitor switched it off ("0"). A new key, so old automatic "off"s don't stick. */
+const WAKE_KEY = "janus.pet.handsfree";
 
 // ───────────────────────────── Types ─────────────────────────────
 
@@ -145,7 +177,48 @@ export const useCompanion = () => {
 // ───────────────────────────── Helpers ─────────────────────────────
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Shows a fade-in section (and any inside it) right away, with a quick fade and no slide. */
+const showNow = (node: HTMLElement) => {
+  const parts = [node.closest<HTMLElement>(".reveal"), ...node.querySelectorAll<HTMLElement>(".reveal")];
+  for (const p of parts) if (p && !p.classList.contains("in")) p.classList.add("pet-shown", "in");
+};
+/** Everything on screen that hasn't faded in yet (the guide scrolled faster than the page noticed). */
+const revealOnScreen = () => {
+  for (const p of document.querySelectorAll<HTMLElement>(".reveal:not(.in)")) {
+    const r = p.getBoundingClientRect();
+    if (r.top < window.innerHeight && r.bottom > 0) p.classList.add("pet-shown", "in");
+  }
+};
+
+/** Resolves as soon as a smooth scroll stops (or after `max` ms), instead of a fixed long wait. */
+const scrollSettled = (max = 900) =>
+  new Promise<void>((resolve) => {
+    let last = window.scrollY;
+    let still = 0;
+    const started = Date.now();
+    const tick = () => {
+      const y = window.scrollY;
+      still = Math.abs(y - last) < 0.5 ? still + 1 : 0;
+      last = y;
+      if (still >= 3 || Date.now() - started > max) return resolve();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 const el = (id: string) => document.querySelector<HTMLElement>(`[data-companion="${id}"]`);
+
+/** The element if a visitor could see and press it right now, else null. */
+const shown = (node: HTMLElement | null) => {
+  if (!node) return null;
+  const r = node.getBoundingClientRect();
+  if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return null;
+  return getComputedStyle(node).visibility === "hidden" ? null : node;
+};
+
+/** Each page's link in the menu bar (its copy in the folded menu adds "-m"). */
+const NAV_LINKS: Partial<Record<PageId, string>> = { home: "nav-logo", platform: "nav-platform", integrations: "nav-integrations", doctrine: "nav-doctrine", investors: "nav-investors" };
+
 
 function waitForElement(id: string, timeoutMs = 4_000): Promise<HTMLElement | null> {
   const found = el(id);
@@ -205,6 +278,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const [wakeQuestion, setWakeQuestion] = useState(false);
 
   const runRef = useRef<RunState | null>(null);
+  const bookRef = useRef<BookConv | null>(null);
+  /** When the last booking finished: the pup ignores echoes of "confirm and book" for a few seconds, so it can't start over. */
+  const bookDoneAtRef = useRef(0);
+  const beginBookingRef = useRef<(o?: { date?: string; time?: SpokenTime }) => void>(() => {});
   const pageRef = useRef(page);
   const viewRef = useRef<View | null>(null);
   const tokenRef = useRef(0);
@@ -254,17 +331,63 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ── Guide primitives ──
+  /** The pup trots over to an element along the ground and stops under it; resolves once it has really arrived. */
+  const flyTo = useCallback(async (id: string) => {
+    setPetState("moving");
+    setTarget(id as ElementId);
+    await waitForPet(8_000);
+    setPetState("pointing");
+  }, []);
+
+  /** Standing beside a link, the pup slowly lifts a paw and presses it: the link ripples as the paw comes down. */
+  const tap = useCallback(async (node: HTMLElement) => {
+    petReact("tap");
+    await sleep(600); // the paw comes down
+    node.classList.add("pet-tapped");
+    setTimeout(() => node.classList.remove("pet-tapped"), 700);
+    await sleep(650);
+  }, []);
+
   const navigate = useCallback(
-    async (to: PageId) => {
-      if ((pageRef.current as string) !== to) {
+    async (to: PageId, opts: { returnHome?: boolean } = {}) => {
+      if ((pageRef.current as string) === to) return;
+      router.prefetch(PAGES[to as PageId].path); // loads while the pup flies over
+      // Like a visitor would: fly to the page's link in the menu bar and tap it. If the links are
+      // folded away behind the menu button (narrow screens), tap that first.
+      const linkId = NAV_LINKS[to];
+      let link = linkId ? shown(el(linkId)) : null;
+      if (linkId && !link) {
+        const menu = shown(el("nav-menu"));
+        if (menu) {
+          await flyTo("nav-menu");
+          await tap(menu);
+          menu.click();
+          await sleep(220);
+          link = shown(el(`${linkId}-m`));
+          if (link) await flyTo(`${linkId}-m`);
+        }
+      } else if (link && linkId) await flyTo(linkId);
+      const start = Date.now();
+      if (link) {
+        await tap(link);
+        setTarget(null);
+        link.click(); // a site link to one of the site's own pages: nothing is submitted or sent
+      } else {
         setPetState("moving");
         router.push(PAGES[to as PageId].path);
-        const start = Date.now();
-        while ((pageRef.current as string) !== to && Date.now() - start < 5_000) await sleep(50);
-        await sleep(250);
       }
+      while ((pageRef.current as string) !== to && Date.now() - start < 1_500) await sleep(40);
+      if ((pageRef.current as string) !== to) router.push(PAGES[to as PageId].path);
+      while ((pageRef.current as string) !== to && Date.now() - start < 12_000) await sleep(40);
+      setTarget(null);
+      if (opts.returnHome && link) {
+        // Back to its own spot first, then it answers.
+        setPetState("moving");
+        await waitForPet(8_000);
+        setPetState("idle");
+      } else await sleep(200);
     },
-    [router],
+    [router, flyTo, tap],
   );
 
   /** Move the pet to an element, scrolling it into the free band first. */
@@ -274,18 +397,23 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       if (spec.page !== "global" && spec.page !== pageRef.current) await navigate(spec.page as PageId);
       const node = await waitForElement(id);
       if (!node) return false;
+      // Make sure what it is about to show is actually there: the site fades sections in as they
+      // scroll into view, which lags behind the guide's scrolling.
+      showNow(node);
       const inDialog = !!node.closest("[role=dialog]");
       const r = node.getBoundingClientRect();
       const topReserve = 110;
       const bottomReserve = runRef.current ? 150 : 80;
+      // The highlight goes up straight away and rides along with the scroll; the pup sets off at once.
+      setPetState("moving");
+      setTarget(id);
       if (!inDialog && (r.top < topReserve || r.bottom > window.innerHeight - bottomReserve)) {
         const bandCentre = topReserve + (window.innerHeight - topReserve - bottomReserve) / 2;
         window.scrollBy({ top: r.top + Math.min(r.height, 320) / 2 - bandCentre, behavior: "smooth" });
-        await sleep(650);
+        await scrollSettled();
+        revealOnScreen();
       }
-      setPetState("moving");
-      setTarget(id);
-      await sleep(650);
+      await sleep(180);
       setPetState("pointing");
       return true;
     },
@@ -332,16 +460,27 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     switch (step.type) {
       case "navigate_to_page": {
         setTarget(null);
-        await navigate(step.page as PageId);
+        // "Take me to…": tap the link, walk back to its spot, then say what is on the page.
+        await navigate(step.page as PageId, { returnHome: runRef.current?.workflow.id === "go_to_page" });
         if (step.say && alive()) await speak(step.say);
         return "next";
       }
       case "show": {
         // The only thing the pet opens is the site's own booking calendar, like the demo buttons do.
-        setTarget(null);
+        // Like a visitor: it walks to the "Schedule a Demo" button and taps it with its paw first.
         setPanelOpen(false);
+        const button = shown(el("nav-schedule-demo")) ? "nav-schedule-demo" : shown(el("cta-schedule-demo")) ? "cta-schedule-demo" : null;
+        if (button && alive()) {
+          // Says where it's going as it sets off (unless it is already saying so).
+          if (!speakingTextRef.current) void speak("On my way to book your demo!", { log: false, state: "moving" });
+          await flyTo(button);
+          if (alive()) await tap(el(button)!);
+        }
+        if (!alive()) return "end";
         const ready = waitForCal("ready", alive, 12_000);
         openBooking("modal");
+        // Straight over to the calendar while it loads, rather than back to its corner first.
+        setTarget(button ? "cal-booking" : null);
         if (step.say && alive()) await speak(step.say, { state: "idle" });
         await ready;
         await sleep(300);
@@ -372,7 +511,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         if (!(await focus(step.target))) return fail(`I can't find "${ELEMENTS[step.target].label}" right now. Say next to skip it, or stop.`);
         if (!alive()) return "next";
         await speak(step.say, { state: "pointing" });
-        await sleep(400);
+        await sleep(150);
         return "next";
       }
       case "request_input": {
@@ -444,9 +583,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       const alive = () => token === tokenRef.current;
       const current = runRef.current;
       if (!current) return;
+      // Get the journey's lines ready while the first one plays, so no step waits for its voice.
+      current.workflow.steps.slice(index, index + 8).forEach((s, k) => {
+        const line = "say" in s && typeof s.say === "string" && !s.say.includes("{{") ? s.say : "";
+        if (line) tts.current?.prefetch?.(line, k === 0 ? 3 : 1);
+      });
       for (let i = index; i < current.workflow.steps.length; i++) {
         if (!alive()) return;
         const step = current.workflow.steps[i]!;
+        const after = current.workflow.steps[i + 1];
+        if (after && "say" in after && typeof after.say === "string" && !after.say.includes("{{")) tts.current?.prefetch?.(after.say, 4);
         commitRun({ ...current, index: i, status: "running", offer: undefined, error: undefined });
         const outcome = await executeStep(step, i, alive);
         if (!alive()) return;
@@ -454,7 +600,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
       if (alive() && runRef.current?.status === "running") {
         const last = current.workflow.steps[current.workflow.steps.length - 1];
-        await finish(last?.type === "show" ? undefined : "That's the tour! Ask me anything, or say book a demo.");
+        await finish(last?.type === "show" || current.workflow.id === "go_to_page" ? undefined : "That's the tour! Ask me anything, or say book a demo.");
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -463,6 +609,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const cancel = useCallback(() => {
     tokenRef.current++;
+    bookRef.current = null;
     tts.current?.cancel();
     speakingTextRef.current = null;
     commitRun(null);
@@ -470,14 +617,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   }, [goHome]);
 
   const startWorkflow = useCallback(
-    (wf: Workflow) => {
+    (wf: Workflow, opts: { keepSpeech?: boolean } = {}) => {
+      // Booking is a conversation by voice (or by clicking, the visitor's choice), never a click-and-wait tour.
+      if (wf.id === "book_demo") return beginBookingRef.current();
       const problems = auditWorkflow(wf);
       if (problems.length) {
         console.warn("[companion] refused workflow", problems);
         addMessage("system", "I refused an unsafe or invalid plan.");
         return;
       }
-      stopSpeaking();
+      if (!opts.keepSpeech) stopSpeaking();
       commitRun({ workflow: wf, index: 0, status: "running" });
       void runFrom(0);
     },
@@ -559,6 +708,548 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     if (r) void runFrom(r.index);
   }, [runFrom]);
 
+  // ── Voice booking: "book it for 6th November 11 PM" ──
+  // The calendar is a cross-origin iframe, so the pup can't click inside it. It walks to each part,
+  // taps it with its paw, and reloads the calendar on that day / time / with that name and email
+  // (Cal.com's own prefill). Every step offers both ways: say it, or do it yourself. The pup waits as
+  // long as it takes (say "Okay Jano" any time to carry on) and never presses Confirm.
+  const bookTouch = async (id: ElementId, alive: () => boolean) => {
+    const node = await waitForElement(id, 3_000);
+    if (!node || !alive()) return;
+    await flyTo(id);
+    if (alive()) await tap(node);
+  };
+
+  const bookAsk = async (conv: BookConv, line: string) => {
+    conv.busy = false;
+    await speak(line, { state: "waiting" });
+    if (bookRef.current !== conv) return;
+    // Open the mic for the answer (the visitor can also click, or say "Okay Jano" later).
+    if ((voiceTurnRef.current || wakeRef.current) && stt.current?.supported) {
+      void stt.current.start();
+      setPetState("listening");
+    }
+  };
+
+  const bookSettle = async (conv: BookConv): Promise<void> => {
+    const alive = () => bookRef.current === conv;
+    conv.busy = true;
+    try {
+      if (!conv.manualSlot) {
+        // 1. The day.
+        if (!conv.date) {
+          return await bookAsk(
+            conv,
+            conv.manualDay
+              ? "Which day did you pick? Say the date and I'll pick the time for you, or just click a time yourself."
+              : "Which day would you like? Tell me, like the tenth of December, or click one yourself. I'm listening.",
+          );
+        }
+        if (!conv.dayShown) {
+          const date = conv.date;
+          let slots: Slot[] = [];
+          try {
+            slots = await fetchSlots(date, date, conv.tz);
+          } catch {
+            bookRef.current = null;
+            setPetState("error");
+            return await speak("I couldn't reach the calendar just now. Try again in a moment, or pick a day yourself.", { state: "error" });
+          }
+          if (!alive()) return;
+          if (!slots.length) {
+            conv.date = undefined;
+            conv.time = undefined;
+            let more = "";
+            try {
+              const up = await fetchSlots(todayYmd(), addDaysYmd(todayYmd(), 45), conv.tz);
+              if (up.length) more = ` The next free times are ${sayUpcoming(up)}.`;
+            } catch {
+              /* the suggestion is a bonus */
+            }
+            if (!alive()) return;
+            return await bookAsk(conv, `Sorry, there are no free times on ${sayDate(date)}.${more} Which day suits you? Tell me, or click one yourself.`);
+          }
+          conv.slots = slots;
+          // Shows the whole trip: walks to the day, taps it. If the time is already known the calendar
+          // is reloaded once, with both; otherwise now, so the times appear while the pup asks.
+          const [ty, tm] = todayYmd().split("-").map(Number) as [number, number];
+          const [dy, dm] = date.split("-").map(Number) as [number, number];
+          const monthsAhead = Math.max(0, (dy * 12 + dm) - (ty * 12 + tm));
+          // Wait for the calendar to finish loading, so the tap lands on a visible day grid.
+          for (let i = 0; i < 50 && !isCalReady() && alive(); i++) await sleep(200);
+          if (!alive()) return;
+          await sleep(300);
+          pointCalendar({ date, monthsAhead });
+          if (monthsAhead > 0) await bookTouch("cal-next-month", alive);
+          await bookTouch("cal-date-cell", alive);
+          if (!alive()) return;
+          pointCalendar({ date, monthsAhead, picked: true });
+          const timeKnown = !!(conv.time && pickSlot(slots, date, conv.time));
+          if (!timeKnown) driveBooking({ date });
+          conv.dayShown = true;
+          await sleep(250);
+          if (!alive()) return;
+        }
+        // 2. The time.
+        if (!conv.slot) {
+          const day = conv.slots ?? [];
+          const pick = conv.time ? pickSlot(day, conv.date, conv.time) : null;
+          if (!pick) {
+            const times = day.map((s) => sayTime(s.h, s.m));
+            const list = times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0]!;
+            const asked = conv.time;
+            conv.time = undefined;
+            await focus("cal-times");
+            const how = times.length > 1 ? "Tell me which one, or click it yourself." : "Say yes to book it, or click it yourself.";
+            return await bookAsk(
+              conv,
+              asked
+                ? `I don't have ${sayTime(asked.h, asked.m)} on ${sayDate(conv.date)}. The free time${times.length > 1 ? "s are" : " is"} ${list}. ${how}`
+                : `On ${sayDate(conv.date)} I have ${list}. ${how}`,
+            );
+          }
+          conv.slot = pick;
+          const slotIndex = Math.max(0, day.findIndex((x) => x.iso === pick.iso));
+          pointCalendar({ date: conv.date, slotIndex });
+          await bookTouch("cal-times", alive);
+          if (!alive()) return;
+          pointCalendar({ date: conv.date, slotIndex, picked: true });
+          await sleep(500);
+          if (!alive()) return;
+          driveBooking({ date: conv.date, slot: pick.iso });
+          // Ask for the name straight away while the form loads; the pup walks to the box when it appears.
+          if (!conv.name && !conv.nameDone) {
+            conv.phase = "name";
+            void waitForCal("form", alive, 10_000).then((ok) => ok && alive() && focus("cal-name"));
+            return await bookAsk(conv, `${sayDate(conv.date, true)} at ${sayTime(pick.h, pick.m)}. Now your name. Tell me, first and last, or type it yourself and say done.`);
+          }
+          await waitForCal("form", alive, 8_000);
+          await sleep(500);
+          if (!alive()) return;
+        }
+      }
+      // 3. The name.
+      if (!conv.name && !conv.nameDone) {
+        conv.phase = "name";
+        await focus("cal-name");
+        if (!alive()) return;
+        return await bookAsk(conv, "Now your name. Tell me, first and last, or type it yourself and say done.");
+      }
+      if (conv.name && !conv.nameShown) {
+        await bookTouch("cal-name", alive);
+        if (!alive()) return;
+        driveBooking({ name: conv.name });
+        conv.nameShown = true;
+        await sleep(1_400);
+        if (!alive()) return;
+      }
+      // 4. The email.
+      if (!conv.email && !conv.emailDone) {
+        conv.phase = "email";
+        await focus("cal-email");
+        if (!alive()) return;
+        const thanks = conv.name ? `Thanks, ${conv.name.split(" ")[0]}. ` : "Okay. ";
+        return await bookAsk(conv, `${thanks}Now your email. Say it like name at gmail dot com, or type it yourself and say done.`);
+      }
+      if (conv.email && !conv.emailShown) {
+        await bookTouch("cal-email", alive);
+        if (!alive()) return;
+        driveBooking({ email: conv.email });
+        conv.emailShown = true;
+        await sleep(1_400);
+        if (!alive()) return;
+      }
+      // 5. Notes (optional) and the final yes. Only when the pup knows every value itself; if the visitor
+      // typed something, the pup can't read it back and leaves the final Confirm to them.
+      if (conv.slot && conv.name && conv.email) {
+        if (!conv.notesDone && conv.notes === undefined) {
+          conv.phase = "notes_ask";
+          await focus("cal-notes");
+          if (!alive()) return;
+          return await bookAsk(conv, "Would you like to add additional notes or anything? Say yes or no, or type them yourself and say done.");
+        }
+        if (conv.notes && !conv.notesShown) {
+          await bookTouch("cal-notes", alive);
+          if (!alive()) return;
+          driveBooking({ notes: conv.notes });
+          conv.notesShown = true;
+          await sleep(1_400);
+          if (!alive()) return;
+        }
+        conv.phase = "confirm_book";
+        await focus("cal-confirm");
+        if (!alive()) return;
+        return await bookAsk(
+          conv,
+          `Here's your booking: ${sayDate(conv.date!, true)} at ${sayTime(conv.slot.h, conv.slot.m)}, for ${conv.name}, ${sayEmail(conv.email)}. Would you like to confirm and book this?`,
+        );
+      }
+      conv.phase = "done";
+      conv.busy = false;
+      await focus("cal-confirm");
+      if (!alive()) return;
+      await speak("Everything is filled in. Check the details, then press Confirm yourself to book it.", { state: "pointing" });
+      void waitForCal("booked", () => bookRef.current === conv || el("cal-booking") !== null, 30 * 60_000).then(async (ok) => {
+        if (!ok || bookRef.current !== conv) return;
+        await finishBooking(conv);
+      });
+    } finally {
+      if (bookRef.current === conv && conv.phase !== "done") conv.busy = false;
+    }
+  };
+
+  /** The meeting is booked: celebrate, close the calendar and go back to normal on the page. */
+  const finishBooking = async (conv: BookConv, when?: string) => {
+    bookDoneAtRef.current = Date.now();
+    bookRef.current = null;
+    setTarget(null);
+    setPetState("celebrating");
+    const first = conv.name ? `, ${conv.name.split(" ")[0]}` : "";
+    const line = `OK, your meeting is booked${first}!${when ? ` ${when}.` : ""} The invite is on its way to your email.`;
+    const closing = sleep(2_500).then(() => closeBooking());
+    await speak(line, { state: "celebrating" });
+    await closing;
+    bookRef.current = null;
+    bookDoneAtRef.current = Date.now();
+    setTarget(null);
+    setPetState("idle");
+  };
+
+  /** The pup presses Confirm for the visitor and books the meeting through the server, then celebrates. */
+  const bookNow = async (conv: BookConv) => {
+    const alive = () => bookRef.current === conv;
+    if (!conv.slot || !conv.name || !conv.email) return;
+    const slot = conv.slot;
+    conv.busy = true;
+    conv.phase = "done";
+    void speak("OK, confirming the booking.", { log: false, state: "moving" });
+    let ok = false;
+    let status = 0;
+    let message = "";
+    // The request goes out while the pup walks to Confirm, so nothing waits on the walk.
+    const request = (async () => {
+    try {
+      const res = await fetch("/api/booking", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ start: slot.iso, name: conv.name, email: conv.email, notes: conv.notes || undefined, timeZone: conv.tz }),
+      });
+      status = res.status;
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+      ok = !!(res.ok && body?.ok);
+      message = body?.message ?? "";
+    } catch {
+      message = "I couldn't reach the server.";
+    }
+    })();
+    await bookTouch("cal-confirm", alive);
+    if (!alive()) return;
+    setPetState("thinking");
+    await request;
+    if (!alive()) return;
+    if (ok) {
+      const when = `${sayDate(conv.date!, true)} at ${sayTime(slot.h, slot.m)}`;
+      driveBooking({ confirmed: when });
+      return void (await finishBooking(conv, when));
+    }
+    conv.busy = false;
+    if (status === 409) {
+      // The time was taken in the meantime: back to choosing a day.
+      Object.assign(conv, { phase: "date", date: undefined, time: undefined, slots: undefined, slot: undefined, dayShown: false, manualDay: false, manualSlot: false, nameShown: false, emailShown: false, notesShown: false, pendingEmail: undefined });
+      driveBooking("reset");
+      conv.busy = true;
+      void speak("Sorry, that time was just taken.", { log: false, state: "waiting" });
+      return void bookSettle(conv);
+    }
+    conv.phase = "done";
+    setPetState("error");
+    await speak(`I couldn't book it for you${message ? `: ${message}` : ""}. Please press Confirm yourself, and I'll wait.`, { state: "pointing" });
+    void focus("cal-confirm");
+  };
+
+  /** Starts a booking conversation: walks to the demo button and opens the calendar, unless it is already open. */
+  const beginBooking = (o: { date?: string; time?: SpokenTime } = {}) => {
+    if (runRef.current) cancel();
+    stopSpeaking();
+    setPanelOpen(false);
+    const fresh: BookConv = { phase: "date", tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", busy: true, date: o.date, time: o.time };
+    bookRef.current = fresh;
+    if (!fresh.date) tts.current?.prefetch?.("Which day would you like? Tell me, like the tenth of December, or click one yourself. I'm listening.", 3);
+    void (async () => {
+      const alive = () => bookRef.current === fresh;
+      if (document.querySelector(".cal-dropdown")) {
+        // The small drop-down under the menu has nothing the pup can point at: use the pop-up calendar.
+        openBooking("modal");
+        await sleep(200);
+      } else if (!el("cal-booking")) {
+        const button = shown(el("nav-schedule-demo")) ? "nav-schedule-demo" : shown(el("cta-schedule-demo")) ? "cta-schedule-demo" : null;
+        if (button) {
+          void speak("On my way to book your demo!", { log: false, state: "moving" });
+          await flyTo(button);
+          if (alive()) await tap(el(button)!);
+        }
+        if (!alive()) return;
+        openBooking("modal");
+        setTarget(button ? "cal-booking" : null);
+        await sleep(200);
+      }
+      // The question comes the moment the calendar opens, while it is still loading.
+      if (alive()) await bookSettle(fresh);
+    })();
+  };
+  beginBookingRef.current = beginBooking;
+
+  /** Returns true when the booking conversation took the utterance. */
+  const bookingUtterance = (text: string): boolean => {
+    const conv = bookRef.current;
+    if (conv?.busy) return true; // the pup is walking over: ignore echoes and chatter
+    const date = parseBookingDate(text);
+    const time = parseBookingTime(text);
+
+    if (!conv || conv.phase === "done") {
+      // Just booked: "confirm and book it" echoing back must not start a new booking.
+      if (!conv && Date.now() - bookDoneAtRef.current < 10_000) return true;
+      const calendarOpen = !!el("cal-booking");
+      const bookingVerb = /\b(book|schedule|reserve)\b/i.test(text) && !!(date || time);
+      if (!(hasBookingIntent(text) || bookingVerb || (calendarOpen && (date || time)))) return false;
+      beginBooking({ date: date ?? undefined, time: time ?? undefined });
+      return true;
+    }
+
+    const norm = text.toLowerCase();
+    const cmd = parseControlCommand(text);
+
+    // "I'll do it myself": the pup waits quietly. The visitor clicks or types, then says done or "Okay Jano".
+    if (/\b(myself|my own|i'?ll (type|do|fill|enter|click|pick|choose)|i will (type|do|fill|enter|click|pick|choose)|let me (type|do|click|pick|choose|fill))\b/.test(norm)) {
+      conv.busy = false;
+      void speak(conv.phase === "date" ? "Sure, go ahead and click. Say done once you've picked a time, or Okay Jano and tell me." : "Sure, take your time. Say done when it's filled in, or Okay Jano and tell me.", { state: "waiting" });
+      return true;
+    }
+
+    // "Different day", "change the time": go back to the day, keep the name and email.
+    if (wantsChange(text)) {
+      conv.phase = "date";
+      conv.date = undefined;
+      conv.time = undefined;
+      conv.slots = undefined;
+      conv.slot = undefined;
+      conv.dayShown = false;
+      conv.manualDay = false;
+      conv.manualSlot = false;
+      conv.nameShown = false;
+      conv.emailShown = false;
+      conv.notesShown = false;
+      driveBooking("reset");
+      void bookSettle(conv);
+      return true;
+    }
+
+    const isDone = cmd?.kind === "next" || /\b(done|finished|filled|typed|entered|completed)\b/.test(norm);
+    switch (conv.phase) {
+      case "date":
+        // The visitor clicked a day and a time themselves and says so: the pup carries on from the details form.
+        if (isDone && !date && !time && conv.manualDay) {
+          conv.manualSlot = true;
+          assumeCalStep("form");
+          void bookSettle(conv);
+          return true;
+        }
+        if (date) {
+          conv.date = date;
+          conv.slot = undefined;
+          conv.slots = undefined;
+          conv.dayShown = false;
+          conv.manualSlot = false;
+        }
+        if (time) conv.time = time;
+        // The day is up and the times are on screen: "book it", "the first one", "130 PM" all pick a time.
+        if (conv.dayShown && !conv.slot && conv.slots?.length && !date && !time && conv.date) {
+          const day = conv.slots;
+          const pick =
+            looseSlot(day, conv.date, text) ??
+            (day.length === 1 && (cmd?.kind === "confirm" || /\b(book|that|only|sure|fine|works|schedule)\b/.test(norm)) ? day[0]! : null) ??
+            (() => {
+              const i = pickOrdinal(text, day.length);
+              return i === null ? null : day[i]!;
+            })();
+          if (pick) conv.time = { h: pick.h, m: pick.m, exact: true };
+        }
+        void bookSettle(conv);
+        return true;
+      case "name":
+      case "confirm_name": {
+        if (isDone) {
+          conv.nameDone = true;
+          conv.pendingName = undefined;
+          void bookSettle(conv);
+          return true;
+        }
+        if (conv.phase === "confirm_name" && conv.pendingName && (cmd?.kind === "confirm" || isYes(text))) {
+          conv.name = conv.pendingName;
+          conv.pendingName = undefined;
+          void bookSettle(conv);
+          return true;
+        }
+        if (conv.phase === "confirm_name" && (cmd?.kind === "decline" || isNo(text))) {
+          conv.phase = "name";
+          conv.pendingName = undefined;
+          conv.busy = true;
+          void bookAsk(conv, "No problem. Spell it for me letter by letter, like A, D, I, T, Y, A, and say space between first and last name. Or type it yourself and say done.");
+          return true;
+        }
+        const name = parseSpokenName(text);
+        if (name && !validate("person-name", name)) {
+          if (parseSpelledLetters(text)) {
+            // Spelled letter by letter: that is exactly what was meant.
+            conv.name = name;
+            void bookSettle(conv);
+          } else {
+            conv.pendingName = name;
+            conv.phase = "confirm_name";
+            conv.busy = true;
+            void bookAsk(conv, `I heard ${name}. Is that right? Say yes, or no and spell it for me.`);
+          }
+          return true;
+        }
+        conv.busy = true;
+        void bookAsk(conv, conv.phase === "confirm_name" ? "Please say yes if the name is right, or no to spell it." : "I didn't catch your name. Say it again, or spell it letter by letter, or type it yourself and say done.");
+        return true;
+      }
+      case "notes_ask": {
+        if (isDone || isNo(text) || cmd?.kind === "decline") {
+          conv.notesDone = true;
+          void bookSettle(conv);
+          return true;
+        }
+        if (isYes(text) && text.trim().split(/\s+/).length <= 4) {
+          conv.phase = "notes";
+          conv.busy = true;
+          void (async () => {
+            await focus("cal-notes");
+            if (bookRef.current === conv) await bookAsk(conv, "OK, what should I write?");
+          })();
+          return true;
+        }
+        const note = cleanNotes(text);
+        if (note.length >= 8) {
+          conv.notes = note;
+          void bookSettle(conv);
+          return true;
+        }
+        conv.busy = true;
+        void bookAsk(conv, "Sorry, would you like to add notes? Say yes or no.");
+        return true;
+      }
+      case "notes": {
+        if (isDone || isNo(text) || cmd?.kind === "decline") {
+          conv.notesDone = true;
+          void bookSettle(conv);
+          return true;
+        }
+        const note = cleanNotes(text);
+        if (note) {
+          conv.notes = note;
+          void bookSettle(conv);
+          return true;
+        }
+        conv.busy = true;
+        void bookAsk(conv, "What should I write? Say it, or say never mind to skip.");
+        return true;
+      }
+      case "confirm_book": {
+        if (saysBookNow(text) || cmd?.kind === "confirm") {
+          void bookNow(conv);
+          return true;
+        }
+        conv.busy = true;
+        if (isNo(text) || cmd?.kind === "decline") {
+          void (async () => {
+            await speak("Okay, I won't book it. Say confirm and book whenever you're ready, or press Confirm yourself.", { state: "waiting" });
+            conv.busy = false;
+          })();
+        } else void bookAsk(conv, "Would you like to confirm and book this? Say yes or no.");
+        return true;
+      }
+      case "email":
+      case "confirm_email": {
+        if (isDone) {
+          conv.emailDone = true;
+          conv.pendingEmail = undefined;
+          void bookSettle(conv);
+          return true;
+        }
+        if (conv.phase === "confirm_email" && cmd?.kind === "confirm" && conv.pendingEmail) {
+          conv.email = conv.pendingEmail;
+          conv.pendingEmail = undefined;
+          void bookSettle(conv);
+          return true;
+        }
+        if (conv.phase === "confirm_email" && cmd?.kind === "decline") {
+          conv.phase = "email";
+          conv.pendingEmail = undefined;
+          conv.busy = true;
+          void bookAsk(conv, "No problem. Say it again slowly, spelling the part before the at sign letter by letter if you like, like a d i t y a at gmail dot com. Or type it yourself and say done.");
+          return true;
+        }
+        const email = parseSpokenEmail(text);
+        conv.busy = true;
+        if (email) {
+          conv.pendingEmail = email;
+          conv.phase = "confirm_email";
+          void bookAsk(conv, `I heard ${sayEmail(email)}. Is that right?`);
+        } else if (conv.phase === "confirm_email") void bookAsk(conv, "Please say yes if the email is right, or no to say it again.");
+        else void bookAsk(conv, "I didn't catch an email. Say it slowly, like name at gmail dot com, or type it yourself and say done.");
+        return true;
+      }
+    }
+    return false;
+  };
+  const bookingUtteranceRef = useRef(bookingUtterance);
+  bookingUtteranceRef.current = bookingUtterance;
+
+  // The visitor clicked in the calendar themselves: the pup notices and carries on from there.
+  const calStepRef = useRef<(step: CalStep) => void>(() => {});
+  calStepRef.current = (step) => {
+    const conv = bookRef.current;
+    if (!conv || conv.busy || conv.phase !== "date") return;
+    if (step === "date" && !conv.dayShown && !conv.manualDay) {
+      conv.manualDay = true;
+      conv.busy = true;
+      void bookAsk(conv, "Nice, you picked a day. Now click a time and say done, or tell me the day and time and I'll pick it.");
+    }
+  };
+  useEffect(() => {
+    const on = (e: Event) => calStepRef.current((e as CustomEvent<{ step: CalStep }>).detail.step);
+    window.addEventListener(CAL_STEP_EVENT, on);
+    return () => window.removeEventListener(CAL_STEP_EVENT, on);
+  }, []);
+
+  // The visitor opened the demo calendar themselves ("Schedule a Demo", "Speak with our team"):
+  // the pup comes over and helps, unless it is already in the middle of something.
+  const helpWithBookingRef = useRef<(mode: BookingMode) => void>(() => {});
+  helpWithBookingRef.current = (mode) => {
+    if (runRef.current || speakingTextRef.current || bookRef.current) return;
+    setPanelOpen(false);
+    // Right away, while the calendar loads: it perks up and says it'll help.
+    petReact("hop", "Let me help you book!");
+    // Right away, while the calendar is still loading.
+    beginBookingRef.current();
+  };
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const mode = (e as CustomEvent<{ mode: BookingMode | null }>).detail.mode;
+      if (!mode) {
+        bookRef.current = null;
+        // Closed: the pup stops pointing at a calendar that is gone.
+        if (!runRef.current) setTarget((t) => (t?.startsWith("cal-") ? null : t));
+        return;
+      }
+      setTimeout(() => helpWithBookingRef.current(mode), 0);
+    };
+    window.addEventListener(BOOKING_EVENT, onOpen);
+    return () => window.removeEventListener(BOOKING_EVENT, onOpen);
+  }, []);
+
   // ── Fields ──
   const registerField = useCallback((id: ElementId, handle: FieldHandle) => {
     fields.current.set(id, handle);
@@ -622,12 +1313,24 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       if (utterance) historyRef.current.push({ role: "user", content: utterance }, { role: "assistant", content: reply.speech });
       addMessage("assistant", reply.speech, { cards: reply.cards, suggestions: reply.suggestions, meta: { engine: reply.engine, tools: reply.toolCalls } });
       setBubbleCards(reply.workflow || reply.view ? [] : reply.cards);
+      if (reply.workflow?.id === "book_demo") {
+        const said = utterance ?? "";
+        return beginBookingRef.current({ date: parseBookingDate(said) ?? undefined, time: parseBookingTime(said) ?? undefined });
+      }
       if (reply.workflow) {
         if (runRef.current) cancel();
         // The popup steps aside so the pet can point at the page.
         setPanelOpen(false);
-        await speak(reply.speech, { log: false });
-        startWorkflow(reply.workflow);
+        const first = reply.workflow.steps[0]?.type;
+        if (first === "navigate_to_page" || first === "show") {
+          // "On my way!" while it sets off, not before.
+          const said = speak(reply.speech, { log: false });
+          startWorkflow(reply.workflow, { keepSpeech: true });
+          await said;
+        } else {
+          await speak(reply.speech, { log: false });
+          startWorkflow(reply.workflow);
+        }
       } else if (reply.view) {
         setPanelOpen(false);
         setView(reply.view);
@@ -804,6 +1507,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
       addMessage("user", text);
       if (cmd && handleControl(cmd)) return;
+      if (bookingUtteranceRef.current(text)) return;
       if (offerSpokenValue(text)) return;
       void send(text);
     },
@@ -893,7 +1597,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       return local;
     };
     fallbackToLocalRef.current = () => {
-      if (sttEngineRef.current !== "server" || !localWhisperSupported()) return;
+      if (sttEngineRef.current === "local" || !localWhisperSupported()) return;
       stt.current?.stop();
       switchToLocal();
     };
@@ -964,11 +1668,40 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   // ── Hands-free wake word ──
   useEffect(() => {
     try {
-      if (localStorage.getItem(WAKE_KEY) === "1") setWakeState(true);
+      if (localStorage.getItem(WAKE_KEY) !== "0") setWakeState(true);
     } catch {
-      /* storage blocked: stays off */
+      setWakeState(true);
     }
   }, []);
+
+  // The microphone opens straight away if the visitor already allowed it; otherwise on their first
+  // click or key press, so the permission prompt never appears out of nowhere.
+  const [micReady, setMicReady] = useState(false);
+  useEffect(() => {
+    if (!wake || micReady) return;
+    let done = false;
+    const ready = () => {
+      if (done) return;
+      done = true;
+      setMicReady(true);
+    };
+    // Not in the page's first seconds: the mic and its audio processing wait until loading is done,
+    // so they never compete with the first paint, the 3D pup or the visitor's first scroll.
+    const settle = setTimeout(() => {
+      navigator.permissions
+        ?.query({ name: "microphone" as PermissionName })
+        .then((p) => p.state === "granted" && ready())
+        .catch(() => {});
+    }, 2_000);
+    window.addEventListener("pointerdown", ready, { once: true });
+    window.addEventListener("keydown", ready, { once: true });
+    return () => {
+      clearTimeout(settle);
+      done = true;
+      window.removeEventListener("pointerdown", ready);
+      window.removeEventListener("keydown", ready);
+    };
+  }, [wake, micReady]);
 
   const setWake = useCallback((on: boolean) => {
     setWakeState(on);
@@ -985,7 +1718,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     const l = new WakeListener(sttEngine);
     if (!l.supported) {
       setMicError("Hands-free needs microphone support in this browser.");
-      setWake(false);
+      setWakeState(false); // for this visit only
       return;
     }
     l.onHeard = (raw) => {
@@ -1009,9 +1742,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     };
     l.onError = (kind) => {
       if (kind === "other" && sttEngine === "server") return fallbackToLocalRef.current();
+      // Browser speech can't reach its servers here: switch to another engine instead of going deaf.
+      if ((kind === "network" || kind === "unsupported") && sttEngine === "browser") return fallbackToLocalRef.current();
       if (kind === "not-allowed") {
         setMicError("Microphone access is blocked, so I can't listen for “Okay Jano”. Allow it in the address bar.");
-        setWake(false);
+        setWakeState(false); // for this visit only: it tries again next time
       }
     };
     wakeRef.current = l;
@@ -1019,19 +1754,19 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       l.stop();
       if (wakeRef.current === l) wakeRef.current = null;
     };
-  }, [wake, sttEngine, setWake]);
+  }, [wake, sttEngine]);
 
   // The wake listener steps aside while the question mic is open, so they never fight over the mic.
   const questionOpen = listening || handsFree || interim === "Transcribing…";
   useEffect(() => {
     const l = wakeRef.current;
     if (!l) return;
-    if (wake && !questionOpen) {
+    if (wake && micReady && !questionOpen) {
       const t = setTimeout(() => l.start(), 350);
       return () => clearTimeout(t);
     }
     l.stop();
-  }, [wake, questionOpen, sttEngine]);
+  }, [wake, micReady, questionOpen, sttEngine]);
 
   handleWakeRef.current = (rest: string) => {
     // Wake up (even from a nap), perk up and say hello.

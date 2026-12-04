@@ -1528,3 +1528,21 @@ em.tone-bad,
   outline: 2px solid #358bfb;
   outline-offset: 2px;
 }
+
+/* The pup's paw-tap on a link before it changes page */
+.pet-tapped {
+  animation: pet-tap 0.7s ease-out;
+  border-radius: 6px;
+}
+@keyframes pet-tap {
+  0% { box-shadow: 0 0 0 0 rgba(79, 140, 255, 0.75); transform: scale(1); }
+  35% { transform: scale(0.94); }
+  100% { box-shadow: 0 0 0 14px rgba(79, 140, 255, 0); transform: scale(1); }
+}
+
+/* Parts of the page the pup is showing appear at once with a quick fade, without the slide-in
+   (a sliding section made the highlight box wobble while it explained). */
+.reveal.pet-shown {
+  transition: opacity 0.3s ease;
+  transform: none;
+}

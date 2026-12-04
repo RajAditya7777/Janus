@@ -6,14 +6,16 @@ Jano only guides inside these pages and that calendar. It never opens pages, gam
 
 Journeys (`lib/companion/workflows.ts`):
 - **how_it_works:** Platform → the order-to-cash diagram, step by step.
-- **book_demo:** the official calendar, guiding you to pick a day, a time and fill your details. You press Confirm.
-- **janus_tour:** a tour of the home page.
+- **platform_tour:** the whole Platform page, scrolling down section by section.
+- **book_demo:** the official calendar, guiding you to pick a day, a time and fill your details. You press Confirm. It also starts on its own when the visitor opens the calendar themselves ("Speak with our team"). For the smaller "Schedule a Demo" drop-down, Jano walks over and points at it.
+- **janus_tour:** the whole home page, top to bottom.
 - **explain_intelligence / explain_settlement / explain_finance:** the matching Platform sections.
 - **show_integrations:** Integrations.
 - **doctrine_tour:** Doctrine.
 - **investors_tour:** For Investors.
 - **custom_form_help:** the Platform custom development form, box by box.
 - **live_freight_health:** your freight-mcp numbers.
+- **go_to_page:** "take me to the investors page". Jano flies to that page's link in the menu bar and taps it. On narrow screens it taps the menu button first. Once the page opens, it gives a two-sentence summary. "Explain the investors page" runs the full tour instead. The only things Jano ever taps are these site links and the menu button.
 
 Jano is a 3D robot that lives on every page. It greets new visitors and explains Janus. It runs an
 interactive "follow one shipment" money-flow story, reads live freight data from freight-mcp, audits
@@ -49,6 +51,22 @@ start it with `npm start` in `freight-mcp/backend`). If it is down, cards show *
 | Movement, spotlight, bubbles, first-visit intro | `components/companion/PetLayer.tsx` |
 | Chat with voice and PDF upload | `components/companion/Panel.tsx` |
 | Money-flow game, demo form, freight dashboard | `components/companion/MoneyFlow.tsx`, `Views.tsx` |
+
+## How Jano moves
+
+Jano moves by simple real-world physics (`lib/companion/locomotion.ts`, checked by `npm run check:pet`):
+
+- **Anywhere on the page:** the page is the floor it walks on. Jano walks up to whatever it is showing, anywhere on screen, and stands beside it. Walking up the page it turns away from you; walking down, it turns toward you.
+- **Speed and gaits:** it speeds up and brakes gradually and stops exactly on its spot. Its gait follows its speed, like a real dog: walk (about 210 px/s), trot (about 430 px/s), gallop (about 700 px/s).
+- **Turning around:** to change direction, it first slows to a stop, then turns, then sets off.
+- **Legs:** they move according to the distance travelled, with a real footfall pattern for each gait, so the feet never slide.
+- **Jumps:** a crouch, a launch, an arc under gravity and a cushioned landing.
+- **"Take me to <page>":** Jano walks to the page's link, slowly lifts a paw and presses it (the link ripples), walks back to its spot, then says in two sentences what the page holds.
+- **On every page load:** it walks in from the edge of the screen, sits down, raises a paw and says hello.
+- **Wandering:** to random spots anywhere on screen; walking mostly, trotting sometimes, galloping only now and then. It finishes one trip before starting another, then sniffs, sits or lies down.
+- **Panel:** it walks over to the voice panel first, and the panel opens once it has arrived.
+
+`lib/companion/pet-motion.ts` lets the guide wait until Jano has really arrived, and ask it to jump.
 
 ## Add an element
 
@@ -99,3 +117,4 @@ start it with `npm start` in `freight-mcp/backend`). If it is down, cards show *
 - Pet voice (`/api/tts`): `TTS_ENGINE=say` uses the Mac's built-in voice (`SAY_VOICE`, `SAY_RATE`), and works in every browser. On a server that isn't a Mac, set `TTS_ENGINE=provider` with `TTS_MODEL` for an OpenAI-compatible speech API, or `off` to use the browser's own voice.
 - Speed: clear requests ("give me the tour", "book a demo", "where am I losing money") skip the AI model and answer instantly from `rules.ts`. Other questions take one model call; freight tools are only offered when the question is about the visitor's own data.
 - Say "stop", "next", "back", "repeat", "yes" or "voice off" at any time.
+- Hands-free is on by default: say "Okay Jano", "Hey Jano", "Hello Jano" or just "Jano," anywhere on the site. The mic opens at once if it is already allowed, otherwise on the visitor's first click or key press. Switching it off in the panel is remembered (`janus.pet.handsfree`). The always-on mic learns the room's background noise, so a fan or AC doesn't drown out the wake word.

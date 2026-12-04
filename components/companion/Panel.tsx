@@ -1,17 +1,18 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowUpRight, Mic, Square, Volume2, VolumeX, X } from "lucide-react";
 import { PET_NAME } from "@/lib/companion/registry";
 import type { WorkflowId } from "@/lib/companion/workflows";
 import { useMicLevel } from "@/lib/companion/mic-level";
+import { waitForPet } from "@/lib/companion/pet-motion";
 import { useCompanion } from "./CompanionProvider";
 
 type Preset = { label: string; hint: string; journey?: WorkflowId; ask?: string; pdf?: true };
 
 const PRESETS: Preset[] = [
-  { label: "Show me a demo", hint: "Book a call, step by step", journey: "book_demo" },
+  { label: "Show me a demo", hint: "Book a call by voice or by click", journey: "book_demo" },
   { label: "How does Janus work?", hint: "Order to cash, on the Platform page", journey: "how_it_works" },
   { label: "Take the website tour", hint: "The home page in a minute", journey: "janus_tour" },
   { label: "What does Janus integrate with?", hint: "Systems, documents, carriers", journey: "show_integrations" },
@@ -30,6 +31,16 @@ export function CompanionPanel() {
   const { panelOpen, setPanelOpen, petState, voice, toggleMic, setMuted, setWake, input, uploadPdf, startJourney, run } = useCompanion();
   const fileRef = useRef<HTMLInputElement>(null);
   const level = useMicLevel();
+  // The pup walks over to the panel first; the panel opens once it has arrived beside it.
+  const [pupThere, setPupThere] = useState(false);
+  useEffect(() => {
+    if (!panelOpen) return setPupThere(false);
+    let alive = true;
+    void waitForPet(3_500).then(() => alive && setPupThere(true));
+    return () => {
+      alive = false;
+    };
+  }, [panelOpen]);
 
   // Push-to-talk anywhere: hold Alt (Option) + Space.
   useEffect(() => {
@@ -82,17 +93,17 @@ export function CompanionPanel() {
 
   return (
     <AnimatePresence>
-      {panelOpen && (
+      {panelOpen && pupThere && (
         <motion.section
           key="dock"
           className="jd"
           role="dialog"
           aria-label={`Ask ${PET_NAME}`}
           data-capture-skip
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 12 }}
-          transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+          initial={{ opacity: 0, y: 16, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.24, ease: [0.2, 0.8, 0.2, 1] } }}
+          exit={{ opacity: 0, y: 12, scale: 0.97, transition: { duration: 0.18 } }}
+          style={{ transformOrigin: "bottom left" }}
         >
           <header className="jd-head">
             <p className="jd-eyebrow">[Ask {PET_NAME}]</p>

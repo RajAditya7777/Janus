@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { BROWSER_CALLABLE_TOOLS, CompanionReplySchema, StepSchema, VIEWS, auditWorkflow, type Card, type CompanionReply, type FreightTool, type Step } from "@/lib/companion/actions";
 import { JANUS_KNOWLEDGE } from "@/lib/companion/knowledge";
-import { ELEMENTS, PAGES, PET_NAME, elementsOnPage, getElement, type PageId } from "@/lib/companion/registry";
+import { ELEMENTS, PAGES, PAGE_IDS, PET_NAME, elementsOnPage, getElement, type PageId } from "@/lib/companion/registry";
 import { WORKFLOW_IDS, buildWorkflow } from "@/lib/companion/workflows";
 import { FREIGHT_TOOL_DEFS, runFreightTool } from "../freight";
 import type { ChatMessage, FunctionTool, LlmProvider } from "./provider";
@@ -40,7 +40,9 @@ Rules:
   janus_tour (new visitor, show me around the home page) |
   explain_intelligence | explain_settlement | explain_finance (show a product in detail on the Platform page) |
   show_integrations (what Janus connects to) | doctrine_tour (mission, beliefs, founders) | investors_tour (investing) |
+  platform_tour (explain the whole Platform page, top to bottom) |
   custom_form_help (help filling the custom development form on the Platform page) |
+  go_to_page ("take me to / open / go to <page>": just goes there and says in two sentences what's on it; set workflow_params.page to home|platform|integrations|doctrine|investors|terms|privacy|imprint. Use the *_tour journeys only when they ask to explain or walk through a page) |
   live_freight_health (their own freight numbers, "how is my business doing").
 - For questions about their freight numbers (leaks, unpaid invoices, who owes money, cash today, shipments), call the freight tools first, then answer with the actual numbers in one or two sentences.
 - SHOW, don't just tell: when the question is about something on the current page, answer in one or two sentences AND set point_target to that element so you walk over and point at it. When it spans several parts, use custom_steps with 2 to 4 {type:"point",target,say} steps (targets on the current page only), one short sentence each. If it is explained on another page, use the matching workflow instead, which takes the visitor there.
@@ -60,6 +62,7 @@ const RespondArgs = z.object({
   workflow_id: z.enum(WORKFLOW_IDS).optional(),
   workflow_params: z
     .object({
+      page: z.enum(PAGE_IDS).optional(),
       name: z.string().max(60).optional(),
       email: z.string().max(120).optional(),
       company: z.string().max(80).optional(),
@@ -86,7 +89,7 @@ const RESPOND_TOOL: FunctionTool = {
         workflow_id: { type: "string", enum: [...WORKFLOW_IDS] },
         workflow_params: {
           type: "object",
-          properties: { name: { type: "string" }, email: { type: "string" }, company: { type: "string" } },
+          properties: { page: { type: "string", enum: [...PAGE_IDS] }, name: { type: "string" }, email: { type: "string" }, company: { type: "string" } },
         },
         point_target: { type: "string", description: "A registered element id to point at" },
         suggestions: { type: "array", items: { type: "string" }, description: "Up to 3 short follow-up chips" },
@@ -111,7 +114,7 @@ export async function runTurn(input: TurnInput, provider: LlmProvider | null): P
   // "where am I losing money") are answered by the deterministic planner in milliseconds,
   // instead of waiting several seconds for the model. Questions still go to the model.
   const intent = detectIntent(input.utterance);
-  if (!provider || (intent && (intent.tool || !ASKS_FOR_ANSWER.test(input.utterance.trim())))) return ensureGuide(input, await planWithRules(input.utterance));
+  if (!provider || (intent && (intent.tool || intent.fast || !ASKS_FOR_ANSWER.test(input.utterance.trim())))) return ensureGuide(input, await planWithRules(input.utterance));
   return ensureGuide(input, await llmTurn(input, provider));
 }
 
@@ -120,8 +123,8 @@ function ensureGuide(input: TurnInput, reply: CompanionReply): CompanionReply {
   if (reply.workflow) return reply;
   const intent = detectIntent(input.utterance);
   if (!intent?.workflow) return reply;
-  if (ASKS_FOR_ANSWER.test(input.utterance.trim()) && intent.workflow !== "book_demo") return reply;
-  const params = intent.workflow === "book_demo" ? extractDemoParams(input.utterance) : {};
+  if (ASKS_FOR_ANSWER.test(input.utterance.trim()) && intent.workflow !== "book_demo" && !intent.fast) return reply;
+  const params = intent.workflow === "book_demo" ? extractDemoParams(input.utterance) : intent.page ? { page: intent.page } : {};
   return { ...reply, workflow: buildWorkflow(intent.workflow, params), point: undefined };
 }
 

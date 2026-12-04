@@ -43,8 +43,12 @@ function to16k(samples: Float32Array, rate: number): Float32Array {
 export async function serverTranscribe(samples: Float32Array, rate: number): Promise<string> {
   const form = new FormData();
   form.set("audio", new File([pcmToWav(to16k(samples, rate), Math.min(rate, 16_000))], "speech.wav", { type: "audio/wav" }));
-  const res = await fetch("/api/stt", { method: "POST", body: form });
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; text?: string };
-  if (!res.ok || !data.ok) throw new Error(`stt ${res.status}`);
-  return data.text ?? "";
+  // The Colab tunnel sometimes drops one request: try once more before giving up on it.
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch("/api/stt", { method: "POST", body: form }).catch(() => null);
+    const data = (await res?.json().catch(() => ({}))) as { ok?: boolean; text?: string } | undefined;
+    if (res?.ok && data?.ok) return data.text ?? "";
+    // 4xx (bad audio, rate limit) won't get better by retrying.
+    if (attempt >= 1 || (res && res.status < 500)) throw new Error(`stt ${res?.status ?? "network"}`);
+  }
 }

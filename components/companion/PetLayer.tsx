@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ChevronLeft, ChevronRight, Compass, Mic, Play, Sparkles, X } from "lucide-react";
-import { homePosition, placePet, type Placement, type Rect } from "@/lib/companion/positioning";
+import { DOCK_WIDTH, besideDialog, homePosition, parkedX, placePet, type Placement, type Rect } from "@/lib/companion/positioning";
+import { CROUCH_SECS, LAND_SECS, hopInPlace, newBody, stepBody, type Body, type Gait, type Goal } from "@/lib/companion/locomotion";
+import { petMotion } from "@/lib/companion/pet-motion";
 import { useMicLevel } from "@/lib/companion/mic-level";
-import { IDLE_TRICKS, PET_REACT_EVENT, REACTIONS, respondTo, type PageEvent, type Reaction } from "@/lib/companion/page-reactions";
+import { IDLE_TRICKS, PET_REACT_EVENT, respondTo, type PageEvent, type Reaction } from "@/lib/companion/page-reactions";
 import { PET_NAME } from "@/lib/companion/registry";
 import { spokenChars } from "@/lib/companion/speech-clock";
 import { useCompanion } from "./CompanionProvider";
@@ -14,20 +16,39 @@ import type { PetPose } from "./Pet3D";
 import { DataCard } from "./Cards";
 
 // three.js is ~300 KB: load the 3D pup after the page, so the landing page stays fast.
+/** What the pup does when the cursor comes close. */
+const NEAR_REACTIONS: Reaction[] = ["wiggle", "hop", "hearts", "nod", "wiggle"];
+/** What it does when the cursor rests on it. */
+const HOVER_REACTIONS: { reaction: Reaction; quips: string[] }[] = [
+  { reaction: "hearts", quips: ["❤", "Aww ❤", "Love you!"] },
+  { reaction: "hi", quips: ["Hi!", "Hello there!", "Hey!"] },
+  { reaction: "wiggle", quips: ["Hehe!", "That tickles!"] },
+  { reaction: "hop", quips: ["Wheee!", "Yay!"] },
+  { reaction: "nod", quips: ["Pet me more!", "Good human!"] },
+  { reaction: "wave", quips: ["Hi!", "Woof!"] },
+  { reaction: "spin", quips: ["Woof!", "Look at me!"] },
+  { reaction: "bow", quips: ["Play with me?", "Let's play!"] },
+  { reaction: "hearts", quips: ["❤", "Best day ever!"] },
+];
+
 const Pet3D = dynamic(() => import("./Pet3D").then((m) => m.Pet3D), { ssr: false });
 
 const PET = { width: 168, height: 168 };
+const HELLO_AGAIN = "Hi again! Need any help?";
+/** The 3D pup's paws sit this far above the bottom of its box. */
+const PERCH_SINK = 28;
+/** Space between its paws and the card it sits on. */
+const PERCH_GAP = 6;
 const SLEEP_AFTER_MS = 20_000;
-const WALK_PX_PER_SEC = 560;
 const INTRO_KEY = "janus.pet.intro";
 const WAKE_LINES = ["Huh? I'm awake!", "Oh! Hi again!", "Was I snoring?", "*yawn* I'm up!"];
-const DOCK_WIDTH = 380;
 
 /**
  * The pup, spotlight and speech bubble in a fixed overlay above the site. The overlay is
  * pointer-events:none except on the pup and its bubbles, so it never blocks the page.
- * It wanders on its own: scrolling sets it off to a random spot (sometimes trotting, sometimes
- * sprinting), and when left alone it ambles about, sniffs, sits or lies down. No two trips repeat.
+ * It moves like a real dog (lib/companion/locomotion.ts): it walks in on the ground, speeds up and
+ * slows down, turns around before changing direction, and jumps with gravity. Left alone it
+ * ambles about, sniffs, sits or lies down; scrolling sometimes sets it off. No two trips repeat.
  */
 export function PetLayer() {
   const { page, petState, target, bubble, bubbleCards, panelOpen, setPanelOpen, run, view, voice, startJourney, guide, toggleMic } = useCompanion();
@@ -39,17 +60,20 @@ export function PetLayer() {
   const micLevel = useMicLevel();
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const lastReaction = useRef<Reaction | null>(null);
-  const [gaze, setGaze] = useState<number | null>(null);
+  /** Direction to the cursor. A ref, not state: following the mouse must not re-render the page overlay. */
+  const gazeRef = useRef<number | null>(null);
   const [sleeping, setSleeping] = useState(false);
   const lastActivity = useRef(0);
   const reduceMotion = !!useReducedMotion();
   const [visit, setVisit] = useState<Rect | null>(null);
   const [quip, setQuip] = useState<string | null>(null);
-  const [heading, setHeading] = useState<1 | -1>(-1);
   const [travelling, setTravelling] = useState(false);
   const [arrived, setArrived] = useState<boolean | null>(null);
   const [intro, setIntro] = useState(false);
-  const landed = useRef(false);
+  /** False while the pup waits off-screen for its 3D model; then it walks in. */
+  const [entering, setEntering] = useState(false);
+  const entranceDone = useRef(false);
+  const firstVisit = useRef(false);
   /** The answer stays readable for a while after the pup stops talking. */
   const [linger, setLinger] = useState(false);
   const prevState = useRef(petState);
@@ -64,41 +88,90 @@ export function PetLayer() {
     if (petState === "thinking" || petState === "listening") setLinger(false);
   }, [petState, bubble, bubbleCards.length]);
   /** Scroll position as 0..1 of the page, and whether the visitor is scrolling right now. */
-  const [scroll, setScroll] = useState({ progress: 0, y: 0 });
+  /** Only "near the top of the page or not" matters, so scrolling doesn't re-render the overlay every frame. */
+  const [atTop, setAtTop] = useState(true);
+  /** On the home page it sits on top of the hero's "Speak with our team" card. Measured live. */
+  const [perch, setPerch] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (page !== "home") return setPerch(null);
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      if (window.scrollY > 320) return; // only matters near the top; no re-renders further down
+      const card = document.querySelector<HTMLElement>('[data-companion="hero-speak-team"]');
+      const r = card?.getBoundingClientRect();
+      if (!r || r.width < 2) return setPerch(null);
+      // Above the right end of the card (over its arrow), paws just above the card's top edge.
+      let x = Math.round(Math.max(8, Math.min(window.innerWidth - PET.width - 8, r.right - PET.width - 6)));
+      let y = Math.round(Math.max(8, r.top - PET.height + PERCH_SINK - PERCH_GAP));
+      // If the hero box sits right above the card (narrower screens), that spot would cover it:
+      // sit just beside the card's right end instead, level with it.
+      const hero = document.querySelector<HTMLElement>(".hero-box")?.getBoundingClientRect();
+      const covers = hero && x < hero.right && x + PET.width > hero.left && y < hero.bottom && y + PET.height - PERCH_SINK > hero.top;
+      if (covers && window.innerWidth - r.right >= PET.width + 12) {
+        x = Math.round(r.right + 6);
+        y = Math.round(r.bottom - PET.height + PERCH_SINK - 4);
+      }
+      setPerch((p) => (p && p.x === x && p.y === y ? p : { x, y }));
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(measure);
+    };
+    measure();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    // The card slides in on load and can shift later (fonts, images): keep an eye on it, cheaply
+    // (state only changes when it really moved, and nothing happens once scrolled down).
+    const settle = setInterval(schedule, 400);
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      clearInterval(settle);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [page]);
   /** Where the pup has wandered to (null = its home corner), how fast it goes, and how it rests on arrival. */
-  const [wander, setWander] = useState<{ x: number; dy: number; speed: number } | null>(null);
+  const [wander, setWander] = useState<{ x: number; y: number } | null>(null);
   const [rest, setRest] = useState<"stand" | "sit" | "lie">("stand");
-  const wanderRef = useRef({ lastMove: 0, speed: 420 });
+  const wanderRef = useRef<{ lastMove: number; gait: Gait }>({ lastMove: 0, gait: "walk" });
 
   const live = useRef({ busy: false, sleeping: false, hover: false, panelOpen: false });
   live.current = { busy: petState !== "idle" || !!target || !!run || !!view, sleeping, hover, panelOpen };
 
-  // ── First visit: the pup drops in, waves and offers to show Janus ──
+  // ── Arrival: once the 3D pup has loaded, it walks in from the edge of the screen ──
+  // (three.js loads after the page, so it waits off-screen until the model really exists).
   useEffect(() => {
     lastActivity.current = Date.now();
-    let seen = false;
     try {
-      seen = sessionStorage.getItem(INTRO_KEY) === "1";
+      firstVisit.current = sessionStorage.getItem(INTRO_KEY) !== "1";
     } catch {
-      /* private mode: show the intro */
+      firstVisit.current = true;
     }
-    if (seen) return void setArrived(true);
-    setArrived(false);
-    const t1 = setTimeout(() => setArrived(true), 1_200);
-    // Arrives, sits and waves hello with a raised paw, once the 3D pup is actually on screen
-    // (three.js loads after the page, so a fixed timer could fire before it exists).
-    const timers: ReturnType<typeof setTimeout>[] = [t1];
+    setArrived(true);
     const started = Date.now();
+    let t: ReturnType<typeof setTimeout>;
     const waitForPup = () => {
       const ready = document.querySelector('[data-testid="companion-pet"] canvas');
-      if (!ready && Date.now() - started < 10_000) return void timers.push(setTimeout(waitForPup, 120));
-      timers.push(setTimeout(() => setReaction("hi"), 700));
-      timers.push(setTimeout(() => setIntro(true), 1_200));
-      timers.push(setTimeout(() => setReaction((r) => (r === "hi" ? null : r)), 3_000));
+      if (!ready && Date.now() - started < 10_000) return void (t = setTimeout(waitForPup, 120));
+      t = setTimeout(() => setEntering(true), 300);
     };
-    timers.push(setTimeout(waitForPup, 1_300));
-    return () => timers.forEach(clearTimeout);
+    waitForPup();
+    return () => clearTimeout(t);
   }, []);
+  /** At the end of the walk-in: sits down, raises a paw and says hello. */
+  const greet = () => {
+    entranceDone.current = true;
+    setRest("sit");
+    setTimeout(() => {
+      setReaction("hi");
+      if (firstVisit.current) setTimeout(() => setIntro(true), 650);
+      else setQuip(HELLO_AGAIN);
+    }, 500);
+    setTimeout(() => {
+      setReaction((r) => (r === "hi" ? null : r));
+      setQuip((q) => (q === HELLO_AGAIN ? null : q));
+    }, 3_400);
+  };
   const dismissIntro = () => {
     setIntro(false);
     try {
@@ -111,33 +184,71 @@ export function PetLayer() {
     if (panelOpen || run || view) dismissIntro();
   }, [panelOpen, run, view]);
 
-  // Track the target's rect through scroll, resize and layout shifts.
+
+  // Track the target through scroll, resize and layout shifts. The highlight box is moved directly
+  // every frame (no React re-render), so it sticks to the element with no lag; React only hears about
+  // the element's position a few times a second, which is all the pup's placement needs.
+  const spotRef = useRef<HTMLDivElement | null>(null);
+  const measureNow = useRef<() => void>(() => {});
   useEffect(() => {
     let raf: number | null = null;
+    let lastSent = 0;
+    let trailing: ReturnType<typeof setTimeout> | undefined;
+    const changedAt = Date.now();
+    let sent: Rect | null = null;
+    const send = (r: Rect | null) => {
+      lastSent = Date.now();
+      sent = r;
+      setTargetRect((prev) => (!r ? null : prev && Math.abs(prev.x - r.x) < 0.5 && Math.abs(prev.y - r.y) < 0.5 && prev.width === r.width && prev.height === r.height ? prev : r));
+    };
     const measure = () => {
       raf = null;
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-      if (!target) return setTargetRect(null);
+      setViewport((v) => (v.width === window.innerWidth && v.height === window.innerHeight ? v : { width: window.innerWidth, height: window.innerHeight }));
+      if (!target) return send(null);
       const node = document.querySelector<HTMLElement>(`[data-companion="${target}"]`);
-      if (!node) return setTargetRect(null);
-      const r = node.getBoundingClientRect();
+      if (!node) return send(null);
+      const b = node.getBoundingClientRect();
+      const r = { x: b.x, y: b.y, width: b.width, height: b.height };
       const dlg = node.closest<HTMLElement>(".cal-modal-frame, .cal-dropdown")?.getBoundingClientRect();
       setDialogRect((prev) => (!dlg ? null : prev && prev.x === dlg.x && prev.y === dlg.y && prev.width === dlg.width && prev.height === dlg.height ? prev : { x: dlg.x, y: dlg.y, width: dlg.width, height: dlg.height }));
-      setTargetRect((prev) =>
-        prev && Math.abs(prev.x - r.x) < 0.5 && Math.abs(prev.y - r.y) < 0.5 && prev.width === r.width && prev.height === r.height ? prev : { x: r.x, y: r.y, width: r.width, height: r.height },
-      );
+
+      // The box: the visible part of the element (a section taller than the screen gets a box that
+      // fits the screen, not one running off both edges), glided only when it moves to a new element.
+      const spot = spotRef.current;
+      if (spot) {
+        const vh = window.innerHeight;
+        const top = Math.max(b.top, 78);
+        const bottom = Math.min(b.bottom, vh - 8);
+        const box = bottom - top > 30 ? { x: b.x, y: top, w: b.width, h: bottom - top } : { x: b.x, y: b.y, w: b.width, h: b.height };
+        const glide = Date.now() - changedAt < 500;
+        spot.style.transition = glide ? "left 0.38s cubic-bezier(0.2,0.8,0.2,1), top 0.38s cubic-bezier(0.2,0.8,0.2,1), width 0.38s cubic-bezier(0.2,0.8,0.2,1), height 0.38s cubic-bezier(0.2,0.8,0.2,1)" : "none";
+        spot.style.left = `${(box.x - 8).toFixed(1)}px`;
+        spot.style.top = `${(box.y - 8).toFixed(1)}px`;
+        spot.style.width = `${(box.w + 16).toFixed(1)}px`;
+        spot.style.height = `${(box.h + 16).toFixed(1)}px`;
+      }
+
+      // React (the pup's placement): straight away for a new element or a real jump, otherwise at
+      // most every 150 ms, with a final exact update once things stop moving.
+      const far = !sent || Math.abs(sent.x - r.x) > 40 || Math.abs(sent.y - r.y) > 40 || Math.abs(sent.width - r.width) > 20 || Math.abs(sent.height - r.height) > 20;
+      clearTimeout(trailing);
+      if (far || Date.now() - lastSent > 150) send(r);
+      else trailing = setTimeout(() => send(r), 160);
     };
     const schedule = () => {
       if (raf == null) raf = requestAnimationFrame(measure);
     };
+    measureNow.current = measure;
     measure();
     window.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
-    const poll = setInterval(schedule, 400);
+    // Layout can shift without a scroll (images, fades): keep an eye on it.
+    const poll = setInterval(schedule, 200);
     return () => {
       window.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
       clearInterval(poll);
+      clearTimeout(trailing);
       if (raf != null) cancelAnimationFrame(raf);
     };
   }, [target]);
@@ -161,19 +272,17 @@ export function PetLayer() {
     let raf: number | null = null;
     const read = () => {
       raf = null;
-      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      setScroll({ progress: Math.min(1, Math.max(0, window.scrollY / max)), y: window.scrollY });
+      setAtTop(window.scrollY < 260);
     };
-    let scrollingSince = 0;
+    let scrolling = false;
     const onScroll = () => {
       wakeUp();
-      const now = Date.now();
-      // A new burst of scrolling (or a long one) may send the pup off somewhere: not always, and never the same way.
-      const fresh = !scrollingSince;
-      if (fresh) scrollingSince = now;
-      if ((fresh && Math.random() < 0.75) || (now - scrollingSince > 1_800 && Math.random() < 0.02)) roamRef.current("scroll");
+      // When the visitor starts scrolling the pup often wanders off somewhere new, like a dog
+      // following along; but it finishes one trip before it starts another.
+      if (!scrolling && Math.random() < 0.6) roamRef.current("scroll");
+      scrolling = true;
       clearTimeout(stop);
-      stop = setTimeout(() => (scrollingSince = 0), 300);
+      stop = setTimeout(() => (scrolling = false), 250);
       if (raf == null) raf = requestAnimationFrame(read);
     };
     read();
@@ -228,12 +337,12 @@ export function PetLayer() {
   }, [reduceMotion]);
 
   // ── Roaming: pick a random spot, a random pace, and a random way to settle ──
-  const roamRef = useRef<(why: "scroll" | "idle") => void>(() => {});
+  const roamRef = useRef<(why: "scroll" | "idle") => boolean>(() => false);
   roamRef.current = (why) => {
     const l = live.current;
-    if (l.busy || l.panelOpen || reduceMotion || window.scrollY < 260) return;
+    if (l.busy || l.panelOpen || reduceMotion || window.scrollY < 260 || !entranceDone.current || !petMotion.atGoal) return false;
     const now = Date.now();
-    if (now - wanderRef.current.lastMove < 900) return;
+    if (now - wanderRef.current.lastMove < 2_500) return false;
     const vw = window.innerWidth;
     const minX = 8;
     const maxX = Math.max(minX, vw - PET.width - 8);
@@ -246,11 +355,23 @@ export function PetLayer() {
       x = Math.max(minX, Math.min(maxX, x));
       if (Math.abs(x - cur) > (short ? 50 : Math.min(240, (maxX - minX) * 0.3))) break;
     }
-    const run = why === "scroll" ? Math.random() < 0.6 : Math.random() < 0.25;
-    const speed = run ? 600 + Math.random() * 220 : short ? 150 + Math.random() * 80 : 240 + Math.random() * 140;
-    wanderRef.current = { lastMove: now, speed };
+    // Mostly a walk; sometimes a trot; a gallop only now and then, when the visitor scrolls.
+    const r = Math.random();
+    const gait: Gait = short ? "walk" : why === "scroll" ? (r < 0.5 ? "walk" : r < 0.9 ? "trot" : "gallop") : r < 0.75 ? "walk" : "trot";
+    wanderRef.current = { lastMove: now, gait };
     setRest("stand");
-    setWander({ x, dy: Math.round(Math.random() * 18), speed });
+    // Anywhere on the page: below the menu bar, down to the bottom edge. Short trips stay nearby.
+    const vh = window.innerHeight;
+    const top = 110;
+    const bottom = vh - PET.height - 4;
+    const curY = petCenter.current.y - PET.height / 2;
+    const y = short
+      ? Math.max(top, Math.min(bottom, curY + (Math.random() - 0.5) * 160))
+      : Math.random() < 0.4
+        ? bottom - Math.random() * 60
+        : top + Math.random() * (bottom - top);
+    setWander({ x, y: Math.round(y) });
+    return true;
   };
 
   // Eyes follow the cursor while idle.
@@ -266,13 +387,34 @@ export function PetLayer() {
         if (!last) return;
         const dx = last.clientX - petCenter.current.x;
         const dy = last.clientY - petCenter.current.y;
-        setGaze(Math.hypot(dx, dy) < 800 ? (Math.atan2(dy, dx) * 180) / Math.PI : null);
+        const dist = Math.hypot(dx, dy);
+        // Anywhere on screen: the pup follows the cursor with its eyes, head and a little of its body.
+        gazeRef.current = (Math.atan2(dy, dx) * 180) / Math.PI;
+        clearTimeout(lose);
+        lose = setTimeout(() => (gazeRef.current = null), 6_000);
         wakeUp();
+        // The cursor comes close: now and then the pup gets excited about it.
+        const l = live.current;
+        const now = Date.now();
+        if (dist < 230 && far && !l.busy && !l.sleeping && !l.hover && now - lastExcited > 7_000 && Math.random() < 0.7) {
+          lastExcited = now;
+          const happy = NEAR_REACTIONS[Math.floor(Math.random() * NEAR_REACTIONS.length)]!;
+          setReaction(happy);
+          setTimeout(() => setReaction((r) => (r === happy ? null : r)), 1_800);
+        }
+        far = dist > 330 ? true : dist < 230 ? false : far;
       });
     };
+    let lose: ReturnType<typeof setTimeout> | undefined;
+    let far = true;
+    let lastExcited = 0;
+    const onLeave = () => (gazeRef.current = null);
     window.addEventListener("mousemove", onMove);
+    document.documentElement.addEventListener("mouseleave", onLeave);
     return () => {
       window.removeEventListener("mousemove", onMove);
+      document.documentElement.removeEventListener("mouseleave", onLeave);
+      clearTimeout(lose);
       if (frame != null) cancelAnimationFrame(frame);
     };
      
@@ -321,80 +463,175 @@ export function PetLayer() {
     }
   }, [target, run]);
 
-  /** A different trick every hover. */
+  /** Being pointed at makes the pup happy: love, a paw-raise hi, a wiggle… a different one each time. */
   const react = () => {
-    if (petState !== "idle") return;
+    if (live.current.busy) return;
     wakeUp();
-    const choices = REACTIONS.filter((r) => r !== lastReaction.current && r !== "yawn" && r !== "stretch" && r !== "flip");
+    const choices = HOVER_REACTIONS.filter((r) => r.reaction !== lastReaction.current);
     const next = choices[Math.floor(Math.random() * choices.length)]!;
-    lastReaction.current = next;
-    setReaction(next);
-    setTimeout(() => setReaction((r) => (r === next ? null : r)), 1_800);
+    lastReaction.current = next.reaction;
+    setReaction(next.reaction);
+    if (Math.random() < 0.65) setQuip(next.quips[Math.floor(Math.random() * next.quips.length)]!);
+    setTimeout(() => {
+      setReaction((r) => (r === next.reaction ? null : r));
+      setQuip((q) => (q && next.quips.includes(q) ? null : q));
+    }, 1_900);
   };
+  // While the cursor rests on the pup, it keeps showing it likes the attention.
+  useEffect(() => {
+    if (!hover) return;
+    const t = setInterval(() => react(), 2_300 + Math.random() * 1_200);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hover]);
 
-  // ── Placement ──
+  // ── Placement: it walks right up to whatever it is showing, anywhere on the page ──
   const avoid: Rect[] = [];
   if (panelOpen && !run) avoid.push({ x: viewport.width - DOCK_WIDTH - 20, y: viewport.height - 640, width: DOCK_WIDTH + 20, height: 640 });
   if (run) avoid.push({ x: viewport.width / 2 - 230, y: viewport.height - 96, width: 460, height: 96 });
 
-  const guidePlacement: Placement | null = targetRect ? (dialogRect ? besideDialog(targetRect, dialogRect, viewport) : placePet({ target: targetRect, viewport, pet: PET, avoid, gap: 10 })) : null;
+  const floorY = viewport.height - PET.height - 4;
+  const guidePlacement: Placement | null = targetRect ? (dialogRect ? besideDialog(targetRect, dialogRect, viewport, PET) : placePet({ target: targetRect, viewport, pet: PET, avoid, gap: 10 })) : null;
   const placement = guidePlacement ?? (visit ? placePet({ target: visit, viewport, pet: PET, avoid }) : null);
   const base = homePosition(viewport, PET);
-  const floorY = viewport.height - PET.height - 8;
-  const atTop = scroll.y < 260;
-  // At the top of the home page it sits above the hero's "Speak with our team" card; on other pages'
-  // heroes the bottom-left corner is the free spot (the right side holds cards and buttons).
-  const home = atTop ? (page === "home" ? { x: base.x, y: viewport.width > 809 ? floorY - 112 : floorY } : { x: 12, y: floorY }) : wander ? { x: Math.min(wander.x, viewport.width - PET.width - 8), y: floorY - wander.dy } : { x: base.x, y: floorY };
-  const parked = panelOpen && !placement ? { x: Math.max(8, viewport.width - DOCK_WIDTH - PET.width - 10), y: floorY } : null;
+  // At the top of a page it rests in a free corner: bottom-right on the home page, bottom-left on the
+  // other pages (their right side holds cards and buttons).
+  const onPerch = atTop && page === "home" && !!perch;
+  const home = atTop ? (onPerch ? perch! : { x: page === "home" ? base.x : 12, y: floorY }) : wander ? { x: Math.min(wander.x, viewport.width - PET.width - 8), y: Math.min(wander.y, floorY) } : { x: base.x, y: floorY };
+  const parked = panelOpen && !placement ? { x: parkedX(viewport.width, PET.width), y: floorY } : null;
   const presenting = view && !placement ? { x: 8, y: floorY } : null;
-  const pos = placement ?? presenting ?? parked ?? home;
+  // Before it walks in, it waits just past the edge of the screen nearest its spot.
+  const offstage = { x: base.x + PET.width / 2 > viewport.width / 2 ? viewport.width + 30 : -PET.width - 30, y: floorY };
+  const pos = !entering ? offstage : (placement ?? presenting ?? parked ?? home);
 
-  const prevPos = useRef(pos);
-  const [hop, setHop] = useState<{ id: number; h: number; secs: number } | null>(null);
-  const travelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const dist = Math.hypot(pos.x - prevPos.current.x, pos.y - prevPos.current.y);
-  const pace = !placement && !panelOpen && !view && wander && !atTop ? wanderRef.current.speed : WALK_PX_PER_SEC;
-  const walkSecs = Math.min(4.5, Math.max(0.45, dist / pace));
-  const walkTransition = useRef<object>({ type: "tween", duration: 0.3, ease: "easeOut" });
-  if (dist >= 40) walkTransition.current = { type: "tween", duration: walkSecs, ease: [0.45, 0, 0.3, 1], delay: 0.1 };
-  else if (dist > 0) walkTransition.current = { type: "tween", duration: 0.35, ease: "linear" };
+  // How it gets there: chosen once per trip, by purpose and distance, like a dog would.
+  const bodyRef = useRef<Body | null>(null);
+  const goalRef = useRef<Goal>({ x: pos.x, y: pos.y, gait: "walk" });
+  const goalKey = `${Math.round(pos.x)},${Math.round(pos.y)}`;
+  const tripRef = useRef({ key: "", gait: "walk" as Gait });
+  // Asked to do something while still walking in: it gets on with that and skips the hello.
+  if (entering && !entranceDone.current && (placement || parked || run)) entranceDone.current = true;
+  if (tripRef.current.key !== goalKey) {
+    const d = Math.hypot(pos.x - (bodyRef.current?.x ?? pos.x), pos.y - (bodyRef.current?.y ?? pos.y));
+    const gait: Gait = !entranceDone.current
+      ? "walk"
+      : placement || parked
+        ? d > 520
+          ? "gallop"
+          : d > 160
+            ? "trot"
+            : "walk"
+        : wander && !atTop
+          ? wanderRef.current.gait
+          : d > 320
+            ? "trot"
+            : "walk";
+    tripRef.current = { key: goalKey, gait };
+    petMotion.goalVersion++;
+    petMotion.atGoal = false;
+  }
+  goalRef.current = { x: pos.x, y: pos.y, gait: tripRef.current.gait };
+  /** Sitting on the card: when the card moves (the page scrolls), it moves with it instead of walking. */
+  const stickRef = useRef(false);
+  stickRef.current = entering && onPerch && pos === home;
+
+  const enteringRef = useRef(entering);
+  enteringRef.current = entering;
+  const reduceRef = useRef(reduceMotion);
+  reduceRef.current = reduceMotion;
+  /** What it does on arriving somewhere. */
+  const arriveRef = useRef<() => void>(() => {});
+  arriveRef.current = () => {
+    if (!entranceDone.current) return void (entering && greet());
+    if (live.current.busy || placement || parked) return;
+    // Arriving somewhere new: sometimes sniff the ground, sometimes sit or flop down, or look around.
+    const r = Math.random();
+    if (r < 0.28) {
+      setReaction("sniff");
+      setTimeout(() => setReaction((x) => (x === "sniff" ? null : x)), 2_200);
+    } else if (r < 0.48) setRest("sit");
+    else if (r < 0.56) setRest("lie");
+    else if (r < 0.7) {
+      setReaction("look");
+      setTimeout(() => setReaction((x) => (x === "look" ? null : x)), 2_400);
+    }
+  };
+
+  // ── The physics loop: moves the pup every frame without re-rendering React ──
+  const petRef = useRef<HTMLButtonElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const dx = pos.x - prevPos.current.x;
-    const dy = pos.y - prevPos.current.y;
-    const d = Math.hypot(dx, dy);
-    prevPos.current = { x: pos.x, y: pos.y };
-    if (Math.abs(dx) > 1.5) setHeading(dx < 0 ? -1 : 1);
-    if (d < 40) return;
-    const secs = Math.min(4.5, Math.max(0.45, d / pace));
-    setHop(Math.abs(dy) > 60 ? { id: Date.now(), h: Math.min(110, 40 + d * 0.07), secs } : null);
-    setTravelling(true);
-    clearTimeout(travelTimer.current);
-    travelTimer.current = setTimeout(() => {
-      setTravelling(false);
-      // Arriving somewhere new: sometimes sniff the ground, sometimes sit or flop down.
-      const r = Math.random();
-      if (r < 0.28) {
-        setReaction("sniff");
-        setTimeout(() => setReaction((x) => (x === "sniff" ? null : x)), 2_200);
-      } else if (r < 0.48) setRest("sit");
-      else if (r < 0.56) setRest("lie");
-      else if (r < 0.7) {
-        setReaction("look");
-        setTimeout(() => setReaction((x) => (x === "look" ? null : x)), 2_400);
+    let raf = 0;
+    let last = performance.now();
+    let wasMoving = false;
+    let lastGoal = { x: goalRef.current.x, y: goalRef.current.y };
+    const hopWaiters: (() => void)[] = [];
+    petMotion.hop = (h) =>
+      new Promise<void>((resolve) => {
+        const b = bodyRef.current;
+        if (!b || reduceRef.current) return resolve();
+        hopInPlace(b, h);
+        hopWaiters.push(resolve);
+      });
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const g = goalRef.current;
+      let b = bodyRef.current;
+      if (!b) b = bodyRef.current = newBody(g.x, g.y, g.x > window.innerWidth / 2 ? -1 : 1);
+      let ev: "arrived" | null = null;
+      const prev = lastGoal;
+      lastGoal = { x: g.x, y: g.y };
+      if (stickRef.current && b.settled && Math.hypot(b.x - prev.x, b.y - prev.y) < 4 && (prev.x !== g.x || prev.y !== g.y)) {
+        b.x = g.x;
+        b.y = g.y;
       }
-    }, (secs + 0.1) * 1000);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pos.x, pos.y]);
+      if (!enteringRef.current) {
+        // Waiting off-screen: just keep to the spot (the screen size may still be settling).
+        Object.assign(b, { x: g.x, y: g.y, vx: 0, vy: 0, phase: "ground", settled: false });
+        b.facing = g.x > window.innerWidth / 2 ? -1 : 1;
+      } else if (reduceRef.current) {
+        const moved = b.x !== g.x || b.y !== g.y;
+        Object.assign(b, { x: g.x, y: g.y, vx: 0, vy: 0, phase: "ground", settled: true });
+        if (moved) ev = "arrived";
+      } else ev = stepBody(b, g, dt);
 
-  const shownState: PetPose =
-    travelling && (petState === "idle" || petState === "moving")
-      ? pace > 520
-        ? "running"
-        : "moving"
-      : hover && petState === "idle" && !placement && !reaction
-        ? "hover"
-        : petState;
-  petCenter.current = { x: pos.x + PET.width / 2, y: pos.y + PET.height / 2 };
+      petMotion.atGoal = enteringRef.current && b.phase === "ground" && Math.abs(b.x - g.x) < 3 && Math.abs(b.y - g.y) < 3 && Math.hypot(b.vx, b.vy) < 12;
+      if (hopWaiters.length && b.phase === "ground") hopWaiters.splice(0).forEach((r) => r());
+      const f = petMotion.frame;
+      f.vx = b.vx;
+      f.vy = b.vy;
+      f.speed = b.phase === "air" ? Math.abs(b.vx) : Math.hypot(b.vx, b.vy);
+      f.facing = b.facing;
+      f.phase = b.phase;
+      f.phaseT = b.phase === "crouch" ? 1 - b.timer / CROUCH_SECS : b.phase === "land" ? 1 - b.timer / LAND_SECS : 0;
+      f.gait = b.gait;
+      f.stride = b.stride;
+
+      if (petRef.current) petRef.current.style.transform = `translate3d(${b.x.toFixed(1)}px, ${b.y.toFixed(1)}px, 0)`;
+      const layer = layerRef.current;
+      if (layer) {
+        layer.style.setProperty("--pet-x", `${b.x.toFixed(1)}px`);
+        layer.style.setProperty("--pet-y", `${b.y.toFixed(1)}px`);
+      }
+      petCenter.current = { x: b.x + PET.width / 2, y: b.y + PET.height / 2 };
+      const moving = Math.hypot(b.vx, b.vy) > 4 || b.phase !== "ground";
+      if (moving !== wasMoving) {
+        wasMoving = moving;
+        setTravelling(moving);
+      }
+      if (ev === "arrived") arriveRef.current();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      petMotion.hop = null;
+      hopWaiters.splice(0).forEach((r) => r());
+    };
+  }, []);
+
+  const shownState: PetPose = hover && petState === "idle" && !placement && !reaction && !travelling ? "hover" : petState;
 
   // ── Bubble placement ──
   // In a full-screen view (the demo game) the caption is a narrow strip beside the pup, so it never covers the game.
@@ -403,8 +640,15 @@ export function PetLayer() {
   const roomRight = viewport.width - (pos.x + PET.width);
   const besideX = roomRight >= bubbleWidth + 24 ? pos.x + PET.width + 4 : pos.x - bubbleWidth - 4;
   const bubbleAbove = !beside && pos.y > 200;
-  const bubbleX = beside ? Math.max(16, Math.min(besideX, viewport.width - bubbleWidth - 16)) : Math.max(16, Math.min(pos.x + PET.width / 2 - bubbleWidth / 2, viewport.width - bubbleWidth - 16));
-  const bubbleTop = beside ? pos.y + PET.height / 2 : bubbleAbove ? pos.y + 14 : pos.y + PET.height - 4;
+  // Overlays follow the pup as it walks: positioned from its live position (--pet-x / --pet-y, set by
+  // the physics loop), clamped on screen with CSS.
+  const follow = (dx: number, dy: number, minX: number, maxX: number) => ({
+    left: `clamp(${minX}px, calc(var(--pet-x) + ${dx}px), ${Math.max(minX, maxX)}px)`,
+    top: `calc(var(--pet-y) + ${dy}px)`,
+  });
+  const bubbleDx = beside ? besideX - pos.x : PET.width / 2 - bubbleWidth / 2;
+  const bubbleDy = beside ? PET.height / 2 : bubbleAbove ? 14 : PET.height - 4;
+  const bubblePos = follow(bubbleDx, bubbleDy, 16, viewport.width - bubbleWidth - 16);
   const bubbleShift = beside ? "-50%" : bubbleAbove ? "-100%" : "0%";
   // The voice dock shows its own caption; the bubble is for when the pup is out on the page.
   const showBubble = !!bubble && !intro && !panelOpen && (!!guidePlacement || !!run || petState !== "idle" || linger);
@@ -420,17 +664,22 @@ export function PetLayer() {
   };
 
   return (
-    <div className="pet-layer" aria-live="polite" data-capture-skip>
+    <div className="pet-layer" ref={layerRef} aria-live="polite" data-capture-skip style={{ ["--pet-x" as string]: "-400px", ["--pet-y" as string]: "0px" }}>
       {/* Spotlight */}
       <AnimatePresence>
         {targetRect && (
           <motion.div
             key="spot"
+            ref={(el: HTMLDivElement | null) => {
+              spotRef.current = el;
+              if (el) measureNow.current(); // placed before its first paint
+            }}
             className="pet-spot"
+            // Position and size are set directly by the tracking loop above; React only fades it.
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1, left: targetRect.x - 8, top: targetRect.y - 8, width: targetRect.width + 16, height: targetRect.height + 16 }}
-            exit={{ opacity: 0 }}
-            transition={{ type: "spring", stiffness: 240, damping: 30 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.15 } }}
+            transition={{ duration: 0.2 }}
           >
             <motion.div className="pet-spot-ring" animate={{ opacity: [0.95, 0.45, 0.95] }} transition={{ duration: 1.8, repeat: Infinity }} />
             {guidePlacement && <PointerArrow placement={guidePlacement} rect={targetRect} />}
@@ -445,9 +694,9 @@ export function PetLayer() {
             key="bubble"
             role="status"
             className={`pet-bubble ${view && !run ? "compact" : ""}`}
-            style={{ width: bubbleWidth }}
+            style={{ width: bubbleWidth, ...bubblePos }}
             initial={{ opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1, left: bubbleX, top: bubbleTop, y: bubbleShift }}
+            animate={{ opacity: 1, scale: 1, y: bubbleShift }}
             exit={{ opacity: 0, scale: 0.94 }}
             transition={{ type: "spring", stiffness: 260, damping: 26 }}
           >
@@ -492,7 +741,8 @@ export function PetLayer() {
             key="thinking"
             className="pet-thinking"
             initial={{ opacity: 0, scale: 0.8, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0, left: pos.x + PET.width / 2, top: pos.y + 18 }}
+            style={follow(PET.width / 2, 18, 0, viewport.width)}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.8 }}
           >
             {voice.engine === "local" && voice.model.state === "loading" ? (
@@ -514,7 +764,7 @@ export function PetLayer() {
           <motion.div
             key="intro"
             className="pet-intro"
-            style={{ left: Math.max(16, Math.min(pos.x + PET.width - 350, viewport.width - 350)), top: pos.y + 6 }}
+            style={follow(PET.width - 350, 6, 16, viewport.width - 350)}
             initial={{ opacity: 0, y: 14, scale: 0.92 }}
             animate={{ opacity: 1, y: "-100%", scale: 1 }}
             exit={{ opacity: 0, scale: 0.94 }}
@@ -526,8 +776,8 @@ export function PetLayer() {
             <p className="pet-intro-eyebrow">
               <span className="dot" /> {PET_NAME} · your Janus guide
             </p>
-            <p className="pet-intro-title">Woof! I&apos;m {PET_NAME}.</p>
-            <p className="pet-intro-body">I&apos;ll show you how Janus turns a freight order into cash in the bank. Tap a button, or just talk to me.</p>
+            <p className="pet-intro-title">Hi, I&apos;m {PET_NAME}!</p>
+            <p className="pet-intro-body">Need any help? I can show you how Janus turns a freight order into cash in the bank. Tap a button, or just talk to me.</p>
             <div className="pet-intro-actions">
               <button
                 type="button"
@@ -563,10 +813,10 @@ export function PetLayer() {
             key={quip}
             className="pet-quip"
             initial={{ opacity: 0, y: 8, scale: 0.8 }}
-            animate={{ opacity: 1, y: 0, scale: 1, left: Math.max(70, Math.min(pos.x + PET.width / 2, viewport.width - 70)), top: pos.y + 24 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.9 }}
             transition={{ type: "spring", stiffness: 300, damping: 22 }}
-            style={{ x: "-50%", translateY: "-100%" }}
+            style={{ x: "-50%", translateY: "-100%", ...follow(PET.width / 2, 24, 70, viewport.width - 70) }}
           >
             {quip}
           </motion.div>
@@ -575,8 +825,8 @@ export function PetLayer() {
 
       {/* Hover hint */}
       <AnimatePresence>
-        {hover && !placement && !panelOpen && petState === "idle" && !intro && !view && (
-          <motion.div className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ left: pos.x + PET.width / 2, top: pos.y + 6 }}>
+        {hover && !quip && !placement && !panelOpen && petState === "idle" && !intro && !view && (
+          <motion.div className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2, 6, 0, viewport.width)}>
             <Mic size={12} /> {voice.wake ? `Say “Okay ${PET_NAME}”` : sleeping ? "Shh… tap to wake me" : `Tap to talk to ${PET_NAME}`}
           </motion.div>
         )}
@@ -584,16 +834,14 @@ export function PetLayer() {
 
       {/* The pup */}
       {arrived && (
-        <motion.button
+        <button
+          ref={petRef}
           type="button"
           data-testid="companion-pet"
           aria-label={panelOpen ? `Close ${PET_NAME}` : `Talk to ${PET_NAME}`}
           className="pet-button"
-          style={{ width: PET.width, height: PET.height }}
-          initial={{ left: pos.x, top: reduceMotion ? pos.y : -260 }}
-          animate={{ left: pos.x, top: pos.y }}
-          transition={landed.current ? walkTransition.current : { top: { type: "spring", stiffness: 190, damping: 11, mass: 1.1 }, left: { duration: 0 } }}
-          onAnimationComplete={() => (landed.current = true)}
+          // Placed by the physics loop; this constant start is applied once and never again.
+          style={{ width: PET.width, height: PET.height, left: 0, top: 0, transform: "translate3d(-400px, 0, 0)" }}
           onMouseEnter={() => {
             setHover(true);
             if (voice.engine === "local") void import("@/lib/companion/whisper-local").then((m) => m.preloadWhisper());
@@ -607,16 +855,11 @@ export function PetLayer() {
             else talk();
           }}
         >
-          <motion.div
-            key={hop?.id ?? "ground"}
-            animate={hop && !reduceMotion ? { y: [0, -hop.h, 0] } : { y: 0 }}
-            transition={hop ? { duration: hop.secs, delay: 0.1, times: [0, 0.5, 1], ease: ["easeOut", "easeIn"] } : { duration: 0 }}
-          >
-            <Pet3D
+          <Pet3D
               state={shownState}
               lookAngle={guidePlacement?.angle ?? null}
-              gazeAngle={petState === "idle" ? gaze : null}
-              heading={heading}
+              gazeRef={gazeRef}
+              gazeOn={petState === "idle" || petState === "listening"}
               reaction={reaction}
               sleeping={sleeping}
               rest={petState === "idle" && !travelling && !placement && !hover ? rest : "stand"}
@@ -624,7 +867,6 @@ export function PetLayer() {
               size={PET.width}
               reduceMotion={reduceMotion}
             />
-          </motion.div>
           {voice.listening && (
             <span className="pet-listening">
               <i />
@@ -632,22 +874,10 @@ export function PetLayer() {
               <i /> Listening
             </span>
           )}
-        </motion.button>
+        </button>
       )}
     </div>
   );
-}
-
-/** Stand just outside the dialog, level with the field, on the side with more room. */
-function besideDialog(target: Rect, dialog: Rect, viewport: { width: number; height: number }): Placement {
-  const right = viewport.width - (dialog.x + dialog.width) >= PET.width + 8;
-  const left = dialog.x >= PET.width + 8;
-  if (!right && !left) return placePet({ target, viewport, pet: PET, gap: 10 });
-  const side = right ? "right" : "left";
-  const x = right ? dialog.x + dialog.width + 6 : dialog.x - PET.width - 6;
-  const y = Math.max(8, Math.min(target.y + target.height / 2 - PET.height / 2, viewport.height - PET.height - 8));
-  const angle = (Math.atan2(target.y + target.height / 2 - (y + PET.height / 2), target.x + target.width / 2 - (x + PET.width / 2)) * 180) / Math.PI;
-  return { x, y, side, angle };
 }
 
 /** A small bouncing arrow on the spotlight edge facing the pup: "here". */

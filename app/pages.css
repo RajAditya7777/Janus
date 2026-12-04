@@ -878,6 +878,41 @@
   position: absolute;
   transform: translateX(0);
 }
+.cal-anchor.pet-tapped {
+  border-radius: 999px;
+}
+.cal-ring {
+  position: absolute;
+  border: 3px solid #358bfb;
+  box-shadow: 0 0 0 5px rgba(53, 139, 251, 0.25);
+  border-radius: 10px;
+  animation: cal-ring-in 0.35s ease-out;
+}
+@keyframes cal-ring-in {
+  from { opacity: 0; transform: scale(1.35); }
+  to { opacity: 1; transform: scale(1); }
+}
+.cal-confirmed {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.97);
+  border-radius: 10px;
+  color: #111;
+  z-index: 3;
+}
+.cal-confirmed b {
+  font-size: 28px;
+}
+.cal-confirmed span {
+  font-size: 18px;
+}
+.cal-confirmed small {
+  opacity: 0.6;
+}
 
 /* ── Small screens ── */
 @media (max-width: 1199px) {

@@ -1,4 +1,5 @@
 "use client";
+import { dbg } from "./debug";
 /* eslint-disable @typescript-eslint/no-explicit-any -- the Web Speech API has no TS types in lib.dom */
 
 /**
@@ -168,6 +169,7 @@ export class BrowserTextToSpeech implements TextToSpeech {
   }
 
   speak(text: string, hooks: SpeakHooks = {}): Promise<void> {
+    dbg(`BROWSER built-in voice used for "${text.slice(0, 40)}" (muted=${this.muted})`);
     this.cancel();
     // Muted, unsupported, or a browser with no voices installed (embedded previews), where speak()
     // would stay silent and never end: still "take time", so captions stay readable and pacing holds.
@@ -191,7 +193,11 @@ export class BrowserTextToSpeech implements TextToSpeech {
       u.pitch = 1.08;
       // ~2.6 words a second at this rate; word boundaries correct the estimate as it speaks.
       const perChar = 1000 / (14.5 * u.rate);
-      u.onstart = () => hooks.onPart?.(0, text.length, text.length * perChar);
+      let started = false;
+      u.onstart = () => {
+        started = true;
+        hooks.onPart?.(0, text.length, text.length * perChar);
+      };
       u.onboundary = (e) => {
         const at = e.charIndex ?? 0;
         hooks.onPart?.(at, text.length, (text.length - at) * perChar);
@@ -206,6 +212,24 @@ export class BrowserTextToSpeech implements TextToSpeech {
       this.current = u;
       this.resolveCurrent = done;
       window.speechSynthesis.speak(u);
+      // Not started after a moment: the browser is holding speech back (no click on the page yet, as
+      // in Dia) or has no working voice. Don't sit silent for many seconds: show the words for a
+      // readable time and carry on, so Jano keeps going and starts listening on time.
+      setTimeout(() => {
+        if (started || this.current !== u) return;
+        window.speechSynthesis.cancel();
+        window.dispatchEvent(new CustomEvent("companion:audio-blocked", { detail: { blocked: true } }));
+        const ms = Math.min(9_000, 900 + text.split(/\s+/).length * 230);
+        hooks.onPart?.(0, text.length, ms);
+        const t = setTimeout(() => {
+          window.dispatchEvent(new CustomEvent("companion:audio-blocked", { detail: { blocked: false } }));
+          done();
+        }, ms);
+        this.resolveCurrent = () => {
+          clearTimeout(t);
+          done();
+        };
+      }, 1_500);
       // Chrome bug: long utterances can stall silently. Resolve on a generous timeout.
       setTimeout(() => this.current === u && done(), 4_000 + text.length * 90);
     });

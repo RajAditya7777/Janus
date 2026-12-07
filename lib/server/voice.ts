@@ -1,4 +1,5 @@
 import "server-only";
+import { endpoint } from "./endpoints";
 
 /**
  * Server-side speech providers (OpenAI-compatible audio APIs: Groq, OpenAI, …).
@@ -19,10 +20,12 @@ export interface VoiceConfig {
 }
 
 export function voiceConfigFromEnv(env = process.env): VoiceConfig | null {
-  const apiKey = env.VOICE_API_KEY || env.LLM_API_KEY;
+  // The Colab address and key come from .voice-endpoints.json when `npm run colab` keeps them current.
+  const live = env === process.env;
+  const apiKey = (live && endpoint("VOICE_API_KEY")) || env.VOICE_API_KEY || env.LLM_API_KEY;
   if (!apiKey) return null;
   return {
-    baseUrl: (env.VOICE_BASE_URL || env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, ""),
+    baseUrl: ((live && endpoint("VOICE_BASE_URL")) || env.VOICE_BASE_URL || env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, ""),
     apiKey,
     sttModel: env.STT_MODEL || null,
     sttLanguage: env.STT_LANGUAGE === "auto" ? null : env.STT_LANGUAGE || "en",
@@ -33,7 +36,7 @@ export function voiceConfigFromEnv(env = process.env): VoiceConfig | null {
 
 /**
  * Which text-to-speech engine serves /api/tts:
- * - "clone": Jano's own cloned voice from the local F5-TTS server (npm run voice); falls back to "say" while it is busy;
+ * - "clone": Jano's cloned voice from the F5-TTS server on Colab (npm run voice); falls back to "say" if it is slow or down;
  * - "say": macOS's built-in voice (fast, local, no key; for running on a Mac);
  * - "provider": an OpenAI-compatible speech API (needs TTS_MODEL and a key; for deployments);
  * - null: off, the browser speaks with its own voice.

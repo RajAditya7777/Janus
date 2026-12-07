@@ -6,7 +6,7 @@ import { ELEMENTS, PAGES, PAGE_IDS, PET_NAME, elementsOnPage, getElement, type P
 import { WORKFLOW_IDS, buildWorkflow } from "@/lib/companion/workflows";
 import { FREIGHT_TOOL_DEFS, runFreightTool } from "../freight";
 import type { ChatMessage, FunctionTool, LlmProvider } from "./provider";
-import { detectIntent, extractDemoParams, planWithRules } from "./rules";
+import { curatedFaq, detectIntent, extractDemoParams, planWithRules } from "./rules";
 
 /**
  * One user turn: utterance + page context → LLM (with read-only freight tools) → validated reply.
@@ -114,13 +114,13 @@ export async function runTurn(input: TurnInput, provider: LlmProvider | null): P
   // "where am I losing money") are answered by the deterministic planner in milliseconds,
   // instead of waiting several seconds for the model. Questions still go to the model.
   const intent = detectIntent(input.utterance);
-  if (!provider || (intent && (intent.tool || intent.fast || !ASKS_FOR_ANSWER.test(input.utterance.trim())))) return ensureGuide(input, await planWithRules(input.utterance));
+  if (!provider || curatedFaq(input.utterance) || (intent && (intent.tool || intent.fast || !ASKS_FOR_ANSWER.test(input.utterance.trim())))) return ensureGuide(input, await planWithRules(input.utterance));
   return ensureGuide(input, await llmTurn(input, provider));
 }
 
 /** Clear action requests always end in the walkthrough, even if the model only talked. */
 function ensureGuide(input: TurnInput, reply: CompanionReply): CompanionReply {
-  if (reply.workflow) return reply;
+  if (reply.workflow || curatedFaq(input.utterance)) return reply;
   const intent = detectIntent(input.utterance);
   if (!intent?.workflow) return reply;
   if (ASKS_FOR_ANSWER.test(input.utterance.trim()) && intent.workflow !== "book_demo" && !intent.fast) return reply;

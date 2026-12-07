@@ -22,6 +22,12 @@ export function Booking() {
   // What the pet has chosen by voice so far. Cal.com opens straight on that day / time / details.
   const [prefill, setPrefill] = useState<CalPrefill>({});
   const floorRef = useRef<CalStep | null>(null);
+  // Name, email and notes are typed over the form by the pup (no reload, so the calendar never blinks);
+  // the real form is only reloaded with them when the visitor has to press Confirm themselves (`sync`).
+  const prefillRef = useRef<CalPrefill>({});
+  prefillRef.current = prefill;
+  const [syncTick, setSyncTick] = useState(0);
+  const [synced, setSynced] = useState(false);
   // Where the pet is about to tap (a day, a time): invisible anchors are laid there.
   const [point, setPoint] = useState<CalPoint>({});
   // Cal.com's layout shrinks with the pop-up's width, so the anchors follow the measured width.
@@ -37,6 +43,12 @@ export function Booking() {
   useEffect(() => {
     const onDrive = (e: Event) => {
       const patch = (e as CustomEvent<CalPrefill | "reset">).detail;
+      if (patch !== "reset" && patch.sync) {
+        setSynced(true);
+        setSyncTick((n) => n + 1);
+        return;
+      }
+      if (patch === "reset") setSynced(false);
       setPrefill((p) => (patch === "reset" ? {} : { ...p, ...patch }));
     };
     window.addEventListener(CAL_DRIVE_EVENT, onDrive);
@@ -51,6 +63,7 @@ export function Booking() {
       setMode(m);
       setCalReady(false);
       setPrefill({});
+      setSynced(false);
       setPoint({});
       setStep("ready");
       stepRef.current = "ready";
@@ -88,7 +101,13 @@ export function Booking() {
       // Cal.com fetches availability on its own now and then, so that alone proves nothing. The first
       // route change after it is ready is the visitor clicking a day. Later ones (another day, a time)
       // can't be told apart from the messages, so the pet asks the visitor to say "done" instead.
-      if (type === "__routeChanged" && readyAt && stepRef.current === "ready") emit("date");
+      // Clicking a day changes the route once; clicking a time then changes it again and opens the
+      // details form. (Seen in the embed's own messages.) Telling them apart lets the pet follow the
+      // visitor's own clicks instead of waiting for them to say "done".
+      if (type === "__routeChanged" && readyAt) {
+        if (stepRef.current === "ready") emit("date");
+        else if (stepRef.current === "date") emit("form");
+      }
       if (type === "bookingSuccessful" || type === "bookingSuccessfulV2") emit("booked");
     };
     window.addEventListener("message", onMsg);
@@ -112,17 +131,22 @@ export function Booking() {
     if (!mode || !hostRef.current) return;
     hostRef.current.innerHTML = "";
     const extra: Record<string, string> = {};
-    if (prefill.date) {
-      extra.date = prefill.date;
-      extra.month = prefill.date.slice(0, 7);
+    const pf = prefillRef.current;
+    if (pf.date) {
+      extra.date = pf.date;
+      extra.month = pf.date.slice(0, 7);
     }
-    if (prefill.slot) extra.slot = prefill.slot;
-    if (prefill.name) extra.name = prefill.name;
-    if (prefill.email) extra.email = prefill.email;
-    if (prefill.notes) extra.notes = prefill.notes;
+    if (pf.slot) extra.slot = pf.slot;
+    // Only a sync reload carries the typed details into the real form.
+    if (synced) {
+      if (pf.name) extra.name = pf.name;
+      if (pf.email) extra.email = pf.email;
+      if (pf.notes) extra.notes = pf.notes;
+    }
     setCalReady(false);
     calInline(hostRef.current, mode === "dropdown" ? CAL_LINK_DROPDOWN : CAL_LINK, mode === "dropdown" ? "janusDropdown" : "janusModal", extra);
-  }, [mode, prefill.date, prefill.slot, prefill.name, prefill.email, prefill.notes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, prefill.date, prefill.slot, syncTick]);
 
   // Escape and outside clicks close it, like the live site.
   useEffect(() => {
@@ -162,10 +186,10 @@ export function Booking() {
     <div className="cal-modal" role="dialog" aria-label="Schedule a demo" onMouseDown={(e) => e.target === e.currentTarget && setMode(null)}>
       <div ref={frameRef} className="cal-modal-frame" style={{ minHeight: height }} data-companion="cal-booking">
         <div ref={hostRef} className="cal-host" />
-        <CalAnchors step={step} height={height} point={point} frameW={frameW} />
+        <CalAnchors step={step} height={height} point={point} frameW={frameW} typed={synced ? {} : { name: prefill.name, email: prefill.email, notes: prefill.notes }} />
         {prefill.confirmed && (
           <div className="cal-confirmed" role="status">
-            <b>You're booked!</b>
+            <b>You&apos;re booked!</b>
             <span>{prefill.confirmed}</span>
             <small>A calendar invite is on its way to your email.</small>
           </div>
@@ -179,7 +203,7 @@ export function Booking() {
  * Click-through anchors laid over the Cal.com layout (centred card, 1040 wide in the calendar view,
  * 760 wide in the details form), so the pet can point at "the days", "the times", "your name"…
  */
-function CalAnchors({ step, height, point, frameW }: { step: CalStep; height: number; point: CalPoint; frameW: number }) {
+function CalAnchors({ step, height, point, frameW, typed }: { step: CalStep; height: number; point: CalPoint; frameW: number; typed: { name?: string; email?: string; notes?: string } }) {
   const form = step === "form" || step === "booked";
   const box = (id: string, left: number, top: number, width: number, h: number) => (
     <span key={id} className="cal-anchor" data-companion={id} style={{ left: `calc(50% + ${left}px)`, top, width, height: h }} aria-hidden />
@@ -205,6 +229,30 @@ function CalAnchors({ step, height, point, frameW }: { step: CalStep; height: nu
       {!form && point.picked && point.slotIndex !== undefined && <span key="ring-time" className="cal-ring" style={{ left: `calc(50% + ${timesLeft}px)`, top: 52 + point.slotIndex * 50, width: 280, height: 44 }} aria-hidden />}
       {!form && (point.monthsAhead ?? 0) > 0 && box("cal-next-month", pitch * 3.5 - 38, 17, 28, 28)}
       {form && [box("cal-name", -18, 44, 377, 38), box("cal-email", -18, 114, 377, 38), box("cal-notes", -18, 184, 377, 78), box("cal-confirm", 276, 390, 82, 38)]}
+      {form && step === "form" && (
+        <>
+          {typed.name && <TypedText key={`n${typed.name}`} text={typed.name} left={-18} top={44} width={377} height={38} />}
+          {typed.email && <TypedText key={`e${typed.email}`} text={typed.email} left={-18} top={114} width={377} height={38} />}
+          {typed.notes && <TypedText key={`t${typed.notes}`} text={typed.notes} left={-18} top={184} width={377} height={78} multiline />}
+        </>
+      )}
     </div>
+  );
+}
+
+/** Text typed into a form field letter by letter, as if the visitor were typing it (the field itself is inside Cal.com's frame). */
+function TypedText({ text, left, top, width, height, multiline }: { text: string; left: number; top: number; width: number; height: number; multiline?: boolean }) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    // About a second whatever the length.
+    const step = Math.max(1, Math.ceil(text.length / 28));
+    const id = setInterval(() => setN((v) => (v + step >= text.length ? (clearInterval(id), text.length) : v + step)), 36);
+    return () => clearInterval(id);
+  }, [text]);
+  return (
+    <span className={`cal-typed${multiline ? " multi" : ""}`} style={{ left: `calc(50% + ${left}px)`, top, width, height }} aria-hidden>
+      {text.slice(0, n)}
+      {n < text.length && <i className="cal-caret" />}
+    </span>
   );
 }

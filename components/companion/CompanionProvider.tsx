@@ -16,6 +16,8 @@ import { speechBegin, speechEnd, speechPart } from "@/lib/companion/speech-clock
 import { WakeListener, parseWake } from "@/lib/companion/wake";
 import { petReact } from "@/lib/companion/page-reactions";
 import { waitForPet } from "@/lib/companion/pet-motion";
+import { dbg } from "@/lib/companion/debug";
+import { pageActivated } from "@/lib/companion/audio-out";
 import { BOOKING_EVENT, CAL_STEP_EVENT, assumeCalStep, closeBooking, driveBooking, isCalReady, openBooking, pointCalendar, type BookingMode, type CalStep } from "@/lib/site/booking";
 import {
   addDaysYmd, cleanNotes, fetchSlots, hasBookingIntent, isNo, isYes, parseSpelledLetters, saysBookNow, looseSlot, parseBookingDate, pickOrdinal, parseBookingTime, parseSpokenEmail, parseSpokenName, pickSlot,
@@ -49,6 +51,13 @@ function waitForCal(want: CalStep, alive: () => boolean, timeoutMs = 10 * 60_000
 /** One spoken booking: the pet collects day, time, name and email by voice and fills the calendar as it goes. */
 interface BookConv {
   phase: "date" | "name" | "confirm_name" | "email" | "confirm_email" | "notes_ask" | "notes" | "confirm_book" | "done";
+  /** The visitor pressed Confirm in the calendar themselves. */
+  visitorBooked?: boolean;
+  /** Last time a phrase wasn't an answer (and in which step): re-ask once, then listen quietly. */
+  unclearPhase?: string;
+  unclearAt?: number;
+  /** The "you're booked" ending has started (runs once). */
+  finishing?: boolean;
   tz: string;
   busy: boolean;
   date?: string;
@@ -72,7 +81,9 @@ interface BookConv {
   emailDone?: boolean;
 }
 
-const MUTE_KEY = "janus.pet.muted";
+/** "Voice off" chosen with the speaker button. A new key: mutes saved by older versions (some by a
+ *  misheard "stop talking") no longer silence Jano. */
+const MUTE_KEY = "janus.pet.voiceoff";
 /** Remembers that this browser has no working Web Speech service, so voice starts on local Whisper. */
 const STT_KEY = "janus.pet.stt";
 /** Hands-free "Okay Jano" is opt-in and remembered per visitor. */
@@ -135,6 +146,8 @@ interface CompanionApi {
     model: ModelStatus;
     /** Hands-free wake word ("Okay Jano") is on. */
     wake: boolean;
+    /** Hands-free is on but waits for the first click on the page (browsers need it for sound). */
+    wakeWaitingForClick: boolean;
   };
   setWake(on: boolean): void;
   toggleMic(): void;
@@ -281,6 +294,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const bookRef = useRef<BookConv | null>(null);
   /** When the last booking finished: the pup ignores echoes of "confirm and book" for a few seconds, so it can't start over. */
   const bookDoneAtRef = useRef(0);
+  /** When the calendar last reported a finished booking. */
+  const lastCalBookedRef = useRef(0);
   const beginBookingRef = useRef<(o?: { date?: string; time?: SpokenTime }) => void>(() => {});
   const pageRef = useRef(page);
   const viewRef = useRef<View | null>(null);
@@ -290,6 +305,9 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const fields = useRef(new Map<ElementId, FieldHandle>());
   const fieldTimers = useRef(new Map<ElementId, ReturnType<typeof setTimeout>>());
   const tts = useRef<(TextToSpeech & { muted: boolean }) | null>(null);
+  const pendingTtsRef = useRef<(TextToSpeech & { muted: boolean }) | null>(null);
+  /** Resolves once the site has said which voice engine to use (null afterwards). */
+  const voiceReadyRef = useRef<Promise<void> | null>(null);
   const stt = useRef<(SpeechToText & { onLevel?: (level: number) => void }) | null>(null);
   const msgId = useRef(0);
   const handleUtteranceRef = useRef<(t: string) => void>(() => {});
@@ -310,6 +328,22 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   // ── Speech out ──
   const speak = useCallback(
     async (text: string, opts: { log?: boolean; state?: PetState } = {}) => {
+      // Right after a refresh the real voice engine may still be loading: wait for it (at most a few
+      // seconds) rather than speak with the browser's built-in voice, which Dia blocks and which then
+      // stalls for many seconds per line.
+      dbg(`speak "${text.slice(0, 40)}" engine=${tts.current?.constructor.name} pending=${!!pendingTtsRef.current} alreadySpeaking=${!!speakingTextRef.current}`);
+      const ready = voiceReadyRef.current;
+      if (ready) {
+        setBubble(text);
+        await Promise.race([ready, sleep(5_000)]);
+        voiceReadyRef.current = null;
+      }
+      // The real voice became available while the stand-in was talking: use it from now on.
+      if (pendingTtsRef.current && !speakingTextRef.current) {
+        pendingTtsRef.current.muted = tts.current?.muted ?? false;
+        tts.current = pendingTtsRef.current;
+        pendingTtsRef.current = null;
+      }
       lastSpokenRef.current = text;
       speakingTextRef.current = text;
       setBubble(text);
@@ -724,8 +758,13 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     conv.busy = false;
     await speak(line, { state: "waiting" });
     if (bookRef.current !== conv) return;
-    // Open the mic for the answer (the visitor can also click, or say "Okay Jano" later).
-    if ((voiceTurnRef.current || wakeRef.current) && stt.current?.supported) {
+    dbg(`bookAsk done speaking; wake mic active=${!!wakeRef.current?.active} engine=${sttEngine}`);
+    // Listen for the answer (the visitor can also click, or say "Okay Jano" later). With hands-free
+    // on, the mic that is already open takes it: "Listening" shows at once and no second engine has to
+    // start up. Otherwise the question mic opens, as for a tap.
+    if (wakeRef.current?.active) {
+      openAnswerWindowRef.current(30_000);
+    } else if ((voiceTurnRef.current || wakeRef.current) && stt.current?.supported) {
       void stt.current.start();
       setPetState("listening");
     }
@@ -900,8 +939,13 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   /** The meeting is booked: celebrate, close the calendar and go back to normal on the page. */
   const finishBooking = async (conv: BookConv, when?: string) => {
+    if (conv.finishing) return;
+    conv.finishing = true;
     bookDoneAtRef.current = Date.now();
     bookRef.current = null;
+    // Nothing still listening for an answer in this conversation.
+    wakeQuestionUntil.current = 0;
+    setWakeQuestion(false);
     setTarget(null);
     setPetState("celebrating");
     const first = conv.name ? `, ${conv.name.split(" ")[0]}` : "";
@@ -913,12 +957,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     bookDoneAtRef.current = Date.now();
     setTarget(null);
     setPetState("idle");
+    // Back to normal: the home page, at the top, where the pup sits in its usual spot.
+    if ((pageRef.current as string) !== "home") router.push("/");
+    else window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   /** The pup presses Confirm for the visitor and books the meeting through the server, then celebrates. */
   const bookNow = async (conv: BookConv) => {
     const alive = () => bookRef.current === conv;
     if (!conv.slot || !conv.name || !conv.email) return;
+    if (conv.visitorBooked || conv.finishing) return;
     const slot = conv.slot;
     conv.busy = true;
     conv.phase = "done";
@@ -946,24 +994,24 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     if (!alive()) return;
     setPetState("thinking");
     await request;
-    if (!alive()) return;
+    if (!alive() || conv.finishing) return;
     if (ok) {
       const when = `${sayDate(conv.date!, true)} at ${sayTime(slot.h, slot.m)}`;
       driveBooking({ confirmed: when });
       return void (await finishBooking(conv, when));
     }
     conv.busy = false;
-    if (status === 409) {
-      // The time was taken in the meantime: back to choosing a day.
-      Object.assign(conv, { phase: "date", date: undefined, time: undefined, slots: undefined, slot: undefined, dayShown: false, manualDay: false, manualSlot: false, nameShown: false, emailShown: false, notesShown: false, pendingEmail: undefined });
-      driveBooking("reset");
-      conv.busy = true;
-      void speak("Sorry, that time was just taken.", { log: false, state: "waiting" });
-      return void bookSettle(conv);
+    if (status === 409 && (conv.visitorBooked || Date.now() - lastCalBookedRef.current < 120_000)) {
+      // Taken by this very booking (the visitor pressed Confirm themselves a moment ago): done.
+      return void (await finishBooking(conv));
     }
+    // Whatever went wrong, never start over from "Which day…": the form is filled in on screen, so the
+    // visitor can press Confirm there, and the pup notices when the calendar reports it booked.
     conv.phase = "done";
+    driveBooking({ sync: true });
     setPetState("error");
-    await speak(`I couldn't book it for you${message ? `: ${message}` : ""}. Please press Confirm yourself, and I'll wait.`, { state: "pointing" });
+    await speak("I couldn't book it from here. Everything is filled in, so please press Confirm in the calendar, and I'll wait.", { state: "pointing" });
+    dbg(`booking via server failed (${status}): ${message}`);
     void focus("cal-confirm");
   };
 
@@ -974,7 +1022,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     setPanelOpen(false);
     const fresh: BookConv = { phase: "date", tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", busy: true, date: o.date, time: o.time };
     bookRef.current = fresh;
-    if (!fresh.date) tts.current?.prefetch?.("Which day would you like? Tell me, like the tenth of December, or click one yourself. I'm listening.", 3);
+    // Prepared while the pup walks over (behind "On my way", which is said first).
+    const prepareQuestion = () => !fresh.date && tts.current?.prefetch?.("Which day would you like? Tell me, like the tenth of December, or click one yourself. I'm listening.", 3);
     void (async () => {
       const alive = () => bookRef.current === fresh;
       if (document.querySelector(".cal-dropdown")) {
@@ -985,6 +1034,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         const button = shown(el("nav-schedule-demo")) ? "nav-schedule-demo" : shown(el("cta-schedule-demo")) ? "cta-schedule-demo" : null;
         if (button) {
           void speak("On my way to book your demo!", { log: false, state: "moving" });
+          prepareQuestion();
           await flyTo(button);
           if (alive()) await tap(el(button)!);
         }
@@ -993,11 +1043,48 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         setTarget(button ? "cal-booking" : null);
         await sleep(200);
       }
+      prepareQuestion();
       // The question comes the moment the calendar opens, while it is still loading.
       if (alive()) await bookSettle(fresh);
     })();
   };
   beginBookingRef.current = beginBooking;
+
+  /**
+   * The visitor picked the time in the calendar themselves, so the pup doesn't know which one and can't
+   * fill the form for them (reloading it would lose their choice). It points at the form, says so,
+   * and waits for the calendar to report the booking.
+   */
+  const manualForm = async (conv: BookConv) => {
+    conv.manualSlot = true;
+    conv.phase = "done";
+    conv.busy = false;
+    await focus("cal-name");
+    if (bookRef.current !== conv) return;
+    await speak("You picked a time. Type your name and email in the form, then press Confirm. I'll wait right here.", { state: "pointing" });
+  };
+
+  /** Keeps the answer window open without saying anything. */
+  const keepListening = (conv: BookConv) => {
+    conv.busy = false;
+    if (wakeRef.current?.active) openAnswerWindowRef.current(30_000);
+    else if (stt.current?.supported) {
+      void stt.current.start();
+      setPetState("listening");
+    }
+  };
+  /**
+   * Heard something that isn't an answer to this question (often a video or people talking nearby):
+   * ask again once, then just keep listening quietly, so the pup never repeats itself in a loop.
+   */
+  const unclear = (conv: BookConv, line: string) => {
+    dbg(`booking: not an answer in phase ${conv.phase}`);
+    if (conv.unclearPhase === conv.phase && Date.now() - (conv.unclearAt ?? 0) < 90_000) return keepListening(conv);
+    conv.unclearPhase = conv.phase;
+    conv.unclearAt = Date.now();
+    conv.busy = true;
+    void bookAsk(conv, line);
+  };
 
   /** Returns true when the booking conversation took the utterance. */
   const bookingUtterance = (text: string): boolean => {
@@ -1008,7 +1095,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
     if (!conv || conv.phase === "done") {
       // Just booked: "confirm and book it" echoing back must not start a new booking.
-      if (!conv && Date.now() - bookDoneAtRef.current < 10_000) return true;
+      if (!conv && Date.now() - bookDoneAtRef.current < 20_000) return true;
       const calendarOpen = !!el("cal-booking");
       const bookingVerb = /\b(book|schedule|reserve)\b/i.test(text) && !!(date || time);
       if (!(hasBookingIntent(text) || bookingVerb || (calendarOpen && (date || time)))) return false;
@@ -1049,9 +1136,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       case "date":
         // The visitor clicked a day and a time themselves and says so: the pup carries on from the details form.
         if (isDone && !date && !time && conv.manualDay) {
-          conv.manualSlot = true;
           assumeCalStep("form");
-          void bookSettle(conv);
+          void manualForm(conv);
           return true;
         }
         if (date) {
@@ -1073,6 +1159,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
               return i === null ? null : day[i]!;
             })();
           if (pick) conv.time = { h: pick.h, m: pick.m, exact: true };
+        }
+        if (!date && !time && !conv.time) {
+          unclear(conv, conv.dayShown ? "Tell me which time, or click it yourself." : "Which day would you like? Say a date like the tenth of December, or click one yourself.");
+          return true;
         }
         void bookSettle(conv);
         return true;
@@ -1111,8 +1201,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           }
           return true;
         }
-        conv.busy = true;
-        void bookAsk(conv, conv.phase === "confirm_name" ? "Please say yes if the name is right, or no to spell it." : "I didn't catch your name. Say it again, or spell it letter by letter, or type it yourself and say done.");
+        unclear(conv, conv.phase === "confirm_name" ? "Please say yes if the name is right, or no to spell it." : "I didn't catch your name. Say it again, or spell it letter by letter, or type it yourself and say done.");
         return true;
       }
       case "notes_ask": {
@@ -1130,14 +1219,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           })();
           return true;
         }
-        const note = cleanNotes(text);
-        if (note.length >= 8) {
-          conv.notes = note;
-          void bookSettle(conv);
-          return true;
-        }
-        conv.busy = true;
-        void bookAsk(conv, "Sorry, would you like to add notes? Say yes or no.");
+        unclear(conv, "Would you like to add notes? Say yes or no.");
         return true;
       }
       case "notes": {
@@ -1152,8 +1234,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           void bookSettle(conv);
           return true;
         }
-        conv.busy = true;
-        void bookAsk(conv, "What should I write? Say it, or say never mind to skip.");
+        unclear(conv, "What should I write? Say it, or say never mind to skip.");
         return true;
       }
       case "confirm_book": {
@@ -1167,7 +1248,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             await speak("Okay, I won't book it. Say confirm and book whenever you're ready, or press Confirm yourself.", { state: "waiting" });
             conv.busy = false;
           })();
-        } else void bookAsk(conv, "Would you like to confirm and book this? Say yes or no.");
+        } else {
+          conv.busy = false;
+          unclear(conv, "Would you like to confirm and book this? Say yes or no.");
+        }
         return true;
       }
       case "email":
@@ -1192,13 +1276,13 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           return true;
         }
         const email = parseSpokenEmail(text);
-        conv.busy = true;
         if (email) {
+          conv.busy = true;
           conv.pendingEmail = email;
           conv.phase = "confirm_email";
           void bookAsk(conv, `I heard ${sayEmail(email)}. Is that right?`);
-        } else if (conv.phase === "confirm_email") void bookAsk(conv, "Please say yes if the email is right, or no to say it again.");
-        else void bookAsk(conv, "I didn't catch an email. Say it slowly, like name at gmail dot com, or type it yourself and say done.");
+        } else if (conv.phase === "confirm_email") unclear(conv, "Please say yes if the email is right, or no to say it again.");
+        else unclear(conv, "I didn't catch an email. Say it slowly, like name at gmail dot com, or type it yourself and say done.");
         return true;
       }
     }
@@ -1211,7 +1295,40 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const calStepRef = useRef<(step: CalStep) => void>(() => {});
   calStepRef.current = (step) => {
     const conv = bookRef.current;
-    if (!conv || conv.busy || conv.phase !== "date") return;
+    // The visitor pressed Confirm in the calendar themselves, at any point: it's booked. Finish here,
+    // instead of booking the same time again (which failed and started over with "Which day…").
+    if (step === "booked") {
+      lastCalBookedRef.current = Date.now();
+      if (conv && !conv.finishing) {
+        conv.visitorBooked = true;
+        void finishBooking(conv);
+      }
+      return;
+    }
+    if (!conv || conv.phase !== "date") return;
+    // Mid-sentence or walking: handle the click as soon as the pup is free (never drop it).
+    if (conv.busy) {
+      const started = Date.now();
+      const retry = () => {
+        if (bookRef.current !== conv || conv.phase !== "date") return;
+        if (conv.busy && Date.now() - started < 20_000) return void setTimeout(retry, 400);
+        calStepRef.current(step);
+      };
+      return void setTimeout(retry, 400);
+    }
+    dbg(`booking: visitor clicked in the calendar (${step})`);
+    // They clicked a time themselves: the details form is open. Carry on with the name.
+    if (step === "form") {
+      const only = conv.dayShown && conv.slots?.length === 1 && conv.date ? conv.slots[0]! : null;
+      if (only) {
+        // Only one time that day, so it's the one they picked: the pup can still fill in and book.
+        conv.slot = only;
+        conv.time = { h: only.h, m: only.m, exact: true };
+        driveBooking({ date: conv.date!, slot: only.iso });
+        void bookSettle(conv);
+      } else void manualForm(conv);
+      return;
+    }
     if (step === "date" && !conv.dayShown && !conv.manualDay) {
       conv.manualDay = true;
       conv.busy = true;
@@ -1399,12 +1516,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     [addMessage, handleReply, speak, stopSpeaking],
   );
 
-  const setMuted = useCallback((m: boolean) => {
+  const setMuted = useCallback((m: boolean, persist = true) => {
     setMutedState(m);
-    try {
-      localStorage.setItem(MUTE_KEY, m ? "1" : "0");
-    } catch {
-      /* per-visitor convenience only */
+    // A mute said out loud lasts until the page reloads (the always-on mic can mishear "stop talking");
+    // only the speaker button is remembered.
+    if (persist || !m) {
+      try {
+        localStorage.setItem(MUTE_KEY, m ? "1" : "0");
+      } catch {
+        /* per-visitor convenience only */
+      }
     }
     if (tts.current) {
       tts.current.muted = m;
@@ -1424,7 +1545,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           }
           return true;
         case "mute":
-          setMuted(true);
+          setMuted(true, false);
           addMessage("assistant", 'Voice off. I\'ll show everything as text. Say "voice on" to hear me again.');
           return true;
         case "unmute":
@@ -1612,11 +1733,18 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     const browserRec = new BrowserSpeechToText({ continuous: false });
     if ((rememberedLocal || !browserRec.supported) && localWhisperSupported()) switchToLocal();
     else wire(browserRec);
-    void createVoiceEngines().then((v) => {
+    const engines = createVoiceEngines();
+    // Until this settles Jano doesn't speak with a stand-in voice: speak() waits for it (briefly).
+    voiceReadyRef.current = engines.then(() => undefined, () => undefined);
+    dbg(`page loaded; clicked=${navigator.userActivation?.hasBeenActive}`);
+    void engines.then((v) => {
+      dbg(`voice engines ready: tts=${v.kind.tts} stt=${v.kind.stt}; Jano speaking right now=${!!speakingTextRef.current}`);
       if (disposed) return;
-      if (v.kind.tts === "server" && !speakingTextRef.current) {
+      if (v.kind.tts === "server") {
         v.tts.muted = tts.current?.muted ?? false;
-        tts.current = v.tts;
+        // Jano may already be saying something with the stand-in browser voice: switch as soon as it's done.
+        if (speakingTextRef.current) pendingTtsRef.current = v.tts;
+        else tts.current = v.tts;
       }
       if (v.kind.stt === "server") {
         // A server Whisper is configured (e.g. on a Colab GPU): best accuracy, no model in the browser.
@@ -1676,28 +1804,17 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   // The microphone opens straight away if the visitor already allowed it; otherwise on their first
   // click or key press, so the permission prompt never appears out of nowhere.
+  // "Okay Jano" starts listening after the visitor's first click or key press on the page. Browsers
+  // only let a page play sound after such a click, so listening before it would mean Jano hears the
+  // command but can't answer out loud (it did exactly that in Dia and Safari).
   const [micReady, setMicReady] = useState(false);
   useEffect(() => {
     if (!wake || micReady) return;
-    let done = false;
-    const ready = () => {
-      if (done) return;
-      done = true;
-      setMicReady(true);
-    };
-    // Not in the page's first seconds: the mic and its audio processing wait until loading is done,
-    // so they never compete with the first paint, the 3D pup or the visitor's first scroll.
-    const settle = setTimeout(() => {
-      navigator.permissions
-        ?.query({ name: "microphone" as PermissionName })
-        .then((p) => p.state === "granted" && ready())
-        .catch(() => {});
-    }, 2_000);
+    const ready = () => setMicReady(true);
+    if (pageActivated()) return ready();
     window.addEventListener("pointerdown", ready, { once: true });
     window.addEventListener("keydown", ready, { once: true });
     return () => {
-      clearTimeout(settle);
-      done = true;
       window.removeEventListener("pointerdown", ready);
       window.removeEventListener("keydown", ready);
     };
@@ -1722,6 +1839,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       return;
     }
     l.onHeard = (raw) => {
+      dbg(`wake mic heard "${raw.slice(0, 40)}"`);
       const text = fixAccentMishearings(raw);
       const named = parseWake(text);
       if (named.woke) return handleWakeRef.current(named.rest);
@@ -1781,17 +1899,25 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     }
     // Just the name: the same open mic now listens for the question (for up to 10 seconds).
     stopSpeaking();
-    wakeQuestionUntil.current = Date.now() + 10_000;
+    openAnswerWindowRef.current(10_000);
+  };
+
+  /** The always-on mic takes the next phrase as the answer ("Listening" shows, nothing else to open). */
+  const answerTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const openAnswerWindowRef = useRef<(ms: number) => void>(() => {});
+  openAnswerWindowRef.current = (ms: number) => {
+    wakeQuestionUntil.current = Date.now() + ms;
     setWakeQuestion(true);
     setPetState("listening");
-    setTimeout(() => {
+    clearTimeout(answerTimerRef.current);
+    answerTimerRef.current = setTimeout(() => {
       if (wakeQuestionUntil.current && Date.now() >= wakeQuestionUntil.current) {
         wakeQuestionUntil.current = 0;
         setWakeQuestion(false);
         setMicLevel(0);
         setPetState((s) => (s === "listening" ? "idle" : s));
       }
-    }, 10_200);
+    }, ms + 200);
   };
 
   // On-device voice: start the one-time model download as soon as the visitor opens the panel or
@@ -1835,7 +1961,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       panelOpen,
       setPanelOpen,
       engine,
-      voice: { sttSupported, listening: listening || wakeQuestion, interim, handsFree, muted, micError, engine: sttEngine, model, wake },
+      voice: { sttSupported, listening: listening || wakeQuestion, interim, handsFree, muted, micError, engine: sttEngine, model, wake, wakeWaitingForClick: wake && !micReady },
       setWake,
       toggleMic,
       setMuted,
@@ -1855,7 +1981,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       notifyFieldChange,
       setPageContext,
     }),
-    [page, petState, target, bubble, bubbleCards, messages, run, view, closeView, openView, panelOpen, engine, sttSupported, listening, interim, handsFree, muted, micError, sttEngine, model, wake, wakeQuestion, setWake, toggleMic, setMuted, handleUtterance, uploadPdf, startWorkflow, speak, stopSpeaking, highlight, explain, fill, confirmOffer, completeStep, back, repeat, restart, cancel, retry, registerField, notifyFieldChange, setPageContext],
+    [page, petState, target, bubble, bubbleCards, messages, run, view, closeView, openView, panelOpen, engine, sttSupported, listening, interim, handsFree, muted, micError, sttEngine, model, wake, micReady, wakeQuestion, setWake, toggleMic, setMuted, handleUtterance, uploadPdf, startWorkflow, speak, stopSpeaking, highlight, explain, fill, confirmOffer, completeStep, back, repeat, restart, cancel, retry, registerField, notifyFieldChange, setPageContext],
   );
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;

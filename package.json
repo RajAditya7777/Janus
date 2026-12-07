@@ -6,9 +6,13 @@
     "dev": "next dev --turbopack",
     "build": "next build --turbopack",
     "start": "next start",
+    "lite": "next build --turbopack && next start -p 3100",
+    "colab": "sh scripts/colab/keep.sh",
+    "stt": "sh scripts/colab/start.sh",
+    "stt:stop": "sh scripts/colab/start.sh stop",
     "lint": "eslint",
     "check:pet": "tsx scripts/check-companion.ts",
-    "voice": "${VOICE_HOME:-$HOME/Documents/Projects/voice}/.venv/bin/python scripts/voice/clone_server.py"
+    "voice": "sh scripts/colab/start.sh voice"
   },
   "dependencies": {
     "@types/three": "^0.187.0",

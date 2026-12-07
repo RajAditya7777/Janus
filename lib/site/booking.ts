@@ -33,6 +33,8 @@ export interface CalPrefill {
   notes?: string;
   /** Set once the pet has booked it for the visitor: a "you're booked" card covers the calendar. */
   confirmed?: string;
+  /** Reload the real form with the typed details (when the visitor has to press Confirm themselves). */
+  sync?: boolean;
 }
 export function driveBooking(patch: CalPrefill | "reset") {
   window.dispatchEvent(new CustomEvent(CAL_DRIVE_EVENT, { detail: patch }));

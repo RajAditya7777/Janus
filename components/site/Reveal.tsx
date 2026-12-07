@@ -24,6 +24,21 @@ export function Reveal() {
     );
     els.forEach((el) => io.observe(el));
 
+    // Background videos only play while they are on screen: off-screen ones are paused, which frees
+    // the video decoders (a big part of the idle CPU and memory on small machines).
+    const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video"));
+    const vio = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const v = e.target as HTMLVideoElement;
+          if (e.isIntersecting) void v.play().catch(() => {});
+          else v.pause();
+        }
+      },
+      { rootMargin: "120px 0px" },
+    );
+    videos.forEach((v) => vio.observe(v));
+
     const hero = document.querySelector<HTMLElement>('[data-glow="hero"]');
     const enter = document.querySelector<HTMLElement>('[data-glow="enter"]');
     let raf = 0;
@@ -50,6 +65,7 @@ export function Reveal() {
     window.addEventListener("resize", onScroll);
     return () => {
       io.disconnect();
+      vio.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
       if (raf) cancelAnimationFrame(raf);

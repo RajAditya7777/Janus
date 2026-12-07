@@ -878,6 +878,31 @@
   position: absolute;
   transform: translateX(0);
 }
+.cal-typed {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 400 14px/1.4 Inter, system-ui, sans-serif;
+  color: #111827;
+}
+.cal-typed.multi {
+  align-items: flex-start;
+  padding-top: 9px;
+  white-space: pre-wrap;
+}
+.cal-caret {
+  display: inline-block;
+  width: 1px;
+  height: 1.1em;
+  margin-left: 1px;
+  background: currentColor;
+  animation: cal-blink 0.8s steps(1) infinite;
+}
+@keyframes cal-blink { 50% { opacity: 0; } }
 .cal-anchor.pet-tapped {
   border-radius: 999px;
 }

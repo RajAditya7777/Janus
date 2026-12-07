@@ -65,6 +65,11 @@ export class WakeListener {
     return this.rec.supported;
   }
 
+  /** True while the background microphone is really open. */
+  get active() {
+    return this.running;
+  }
+
   start() {
     if (this.running) return;
     this.running = true;

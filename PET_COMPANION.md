@@ -118,3 +118,31 @@ Jano moves by simple real-world physics (`lib/companion/locomotion.ts`, checked 
 - Speed: clear requests ("give me the tour", "book a demo", "where am I losing money") skip the AI model and answer instantly from `rules.ts`. Other questions take one model call; freight tools are only offered when the question is about the visitor's own data.
 - Say "stop", "next", "back", "repeat", "yes" or "voice off" at any time.
 - Hands-free is on by default: say "Okay Jano", "Hey Jano", "Hello Jano" or just "Jano," anywhere on the site. The mic opens at once if it is already allowed, otherwise on the visitor's first click or key press. Switching it off in the panel is remembered (`janus.pet.handsfree`). The always-on mic learns the room's background noise, so a fan or AC doesn't drown out the wake word.
+
+## Voice troubleshooting
+
+- **Right after a refresh** Jano waits (up to 5 s) for its real voice engine instead of using the browser's built-in voice, which Dia blocks and which used to stall for many seconds per line. If the built-in voice doesn't start within 1.5 s, Jano shows the words and carries on, so it still starts listening on time.
+- **Jano's mouth moves but there's no sound:** the browser blocks sound until you have clicked, tapped or pressed a key on the page once (saying "Okay Jano" doesn't count). Jano now shows "Tap anywhere on the page so I can talk" and plays the line the moment you do. A spoken "voice off" lasts until you reload; only the speaker button in the panel is remembered (key `janus.pet.voiceoff`; older saved mutes are ignored). While muted, Jano shows "Voice is off".
+- **Jano doesn't hear you:** the cloud speech server on Colab expires after a few hours. Restart it with `npm run stt` (about 2 minutes; it writes the new address into `.env.local`), then restart the site. Stop it with `npm run stt:stop`. Without it, the browser's own (weaker) recognition is used.
+- **In the booking conversation** Jano listens through the same always-on microphone as "Okay Jano", so "Listening" shows as soon as it has asked a question, for up to 30 seconds.
+
+## Jano's cloned voice (runs on Colab, never on the Mac)
+
+- The voice is the bundle in `~/Documents/Projects/voice/voice_model`: `reference/primary.wav` plus its exact transcript `reference/primary.txt` (see `voice.json`). The F5-TTS weights (`F5TTS_v1_Base`, about 1.3 GB) download on Colab; nothing is loaded locally.
+- `npm run voice` uploads that clip to the Colab GPU session, starts the voice server there (`scripts/colab/clone_server.py`, port 8001), sets `TTS_ENGINE=clone`, `VOICE_CLONE_URL` and `VOICE_CLONE_TOKEN` in `.env.local`, and generates one test line. Then restart the site.
+- `npm run stt` (speech recognition) runs in the same Colab session; `npm run stt:stop` stops both.
+- **Everyday use: `npm run colab`** in a terminal you leave open. It starts both servers, keeps the free Colab session busy so it isn't taken back, and restarts whatever Colab drops (checks every 3 minutes). The current addresses go to `.voice-endpoints.json` (git-ignored), which the site reads on every request, so the site never needs a restart for a new Colab address. Ctrl+C stops the Colab session.
+- Browsers only let a page play sound after the visitor has clicked or pressed a key on it. So "Okay Jano" starts listening only after that first click, and until then Jano shows "Click anywhere on the page, then say 'Okay Jano'". Otherwise it would hear the command but couldn't answer out loud.
+- The GPU works in priority order: the line Jano is about to say first, then the next lines of what it is doing, then a background list of about 170 common lines (journeys, page summaries, booking lines, quick replies; built by `scripts/voice/prewarm-lines.ts` from the code plus `scripts/voice/prewarm.txt`), which `npm run voice` queues at start-up. A stand-in Mac voice is never cached, so the real voice is used next time.
+- After a booking (whether Jano books it or you press Confirm yourself), Jano celebrates, closes the calendar and goes back to its spot at the top of the home page.
+- The model loads once; each new sentence takes about 2–4 s on a T4 (16 steps; set `JANO_VOICE_STEPS=32` for best quality, slower). Repeated lines are cached and play in under a second, and Jano prepares a walkthrough's next lines in the background. If the voice server is slow (over `VOICE_CLONE_WAIT_MS`, 12 s) or down, Jano speaks with the Mac voice instead, so it never goes silent.
+- Numbers are turned into words before speaking ("1:30 pm" becomes "one thirty p.m.").
+- Licence: the F5-TTS weights are CC-BY-NC (non-commercial). For a commercial product, upload `reference/full_clean_voice.wav` to a licensed service (for example ElevenLabs) instead. Use the voice only with the speaker's consent, and never present Jano as the real person.
+
+## Booking conversation: what it does when things go off-script
+
+- **Overheard speech** (a video, people nearby) that isn't an answer: Jano asks again once, then just keeps listening quietly. It never repeats the question in a loop.
+- **You click in the calendar yourself:** clicking a time opens the details form. Jano notices, and if it can't tell which time you picked, asks you to type your name and email and press Confirm, then waits.
+- **Booking by voice:** Cal.com hides a time while your own booking form is open on it, so the server no longer rejects such a time up front; Cal.com decides. If the booking still fails, Jano asks you to press Confirm in the calendar and waits; it never starts over with "Which day".
+- **Diagnostics:** on localhost, the page writes each voice step to the site's log as `[client] …` lines (event names and timings only).
+

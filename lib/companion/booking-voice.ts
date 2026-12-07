@@ -345,7 +345,16 @@ export function parseSpelledLetters(text: string): string | null {
 export function parseSpokenName(text: string): string | null {
   const spelled = parseSpelledLetters(text);
   if (spelled) return spelled;
-  let v = text.trim().replace(/[.!?,]+$/g, "");
+  // Recognisers join first and last name in odd ways ("Newton/Davis", "Newton-Davis", "Newton, Davis",
+  // "NewtonDavis", or the word "slash"): all of these mean a plain space.
+  let v = text
+    .trim()
+    .replace(/[.!?,]+$/g, "")
+    .replace(/\b(?:forward slash|back ?slash|slash|dash|hyphen)\b/gi, " ")
+    .replace(/\s*[\/\\|_,;+\-\u2010-\u2015]+\s*/g, " ")
+    .replace(/(\p{L}{2,})\.(?=\p{L}{2,})/gu, "$1 ")
+    .replace(/(\p{Ll}{3,})(?=\p{Lu}\p{Ll})/gu, "$1 ")
+    .trim();
   v = v.replace(/\b(?:first name|last name|surname)\s+(?:is\s+)?/gi, " ").replace(/\s+/g, " ").trim();
   v = v.replace(/^(?:ok(?:ay)?|yes|yeah|sure|so|um+|uh+)[ ,]+/i, "");
   if (/^my\s+\w+\s+\w+/i.test(v) && !/^my (?:full )?name\b/i.test(v)) v = v.replace(/^my\s+/i, "");

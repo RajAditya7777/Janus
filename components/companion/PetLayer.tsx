@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, Compass, Mic, Play, Sparkles, X } from "luci
 import { DOCK_WIDTH, besideDialog, homePosition, parkedX, placePet, type Placement, type Rect } from "@/lib/companion/positioning";
 import { CROUCH_SECS, LAND_SECS, hopInPlace, newBody, stepBody, type Body, type Gait, type Goal } from "@/lib/companion/locomotion";
 import { petMotion } from "@/lib/companion/pet-motion";
+import { AUDIO_BLOCKED_EVENT } from "@/lib/companion/voice-server";
 import { useMicLevel } from "@/lib/companion/mic-level";
 import { IDLE_TRICKS, PET_REACT_EVENT, respondTo, type PageEvent, type Reaction } from "@/lib/companion/page-reactions";
 import { PET_NAME } from "@/lib/companion/registry";
@@ -57,6 +58,13 @@ export function PetLayer() {
   /** When the target sits inside a dialog (the demo form), the pup stands beside the dialog, not over other fields. */
   const [dialogRect, setDialogRect] = useState<Rect | null>(null);
   const [hover, setHover] = useState(false);
+  /** The browser is holding back Jano's voice until the visitor clicks, taps or presses a key. */
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => setAudioBlocked(!!(e as CustomEvent<{ blocked: boolean }>).detail?.blocked);
+    window.addEventListener(AUDIO_BLOCKED_EVENT, on);
+    return () => window.removeEventListener(AUDIO_BLOCKED_EVENT, on);
+  }, []);
   const micLevel = useMicLevel();
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const lastReaction = useRef<Reaction | null>(null);
@@ -819,6 +827,27 @@ export function PetLayer() {
             style={{ x: "-50%", translateY: "-100%", ...follow(PET.width / 2, 24, 70, viewport.width - 70) }}
           >
             {quip}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Sound is blocked until the first click: say so, right by the pup */}
+      <AnimatePresence>
+        {audioBlocked && !voice.muted && (
+          <motion.div key="blocked" className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2 - 135, -30, 8, viewport.width - 290)}>
+            Tap anywhere on the page so I can talk
+          </motion.div>
+        )}
+        {/* Hands-free waits for the first click: say so, so "Okay Jano" never seems ignored */}
+        {voice.wakeWaitingForClick && !audioBlocked && !intro && !panelOpen && (
+          <motion.div key="click-first" className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2 - 150, -30, 8, viewport.width - 320)}>
+            Click anywhere on the page, then say “Okay Jano”
+          </motion.div>
+        )}
+        {/* Muted: say so while it talks, so silence never looks like a broken voice */}
+        {voice.muted && showBubble && (
+          <motion.div key="muted" className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2 - 135, -30, 8, viewport.width - 290)}>
+            Voice is off. Say “voice on” to hear me
           </motion.div>
         )}
       </AnimatePresence>

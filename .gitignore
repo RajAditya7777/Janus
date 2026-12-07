@@ -41,3 +41,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 __pycache__/
+
+# Current Colab voice server addresses and tokens (written by npm run colab)
+.voice-endpoints.json

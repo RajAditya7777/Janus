@@ -44,13 +44,17 @@ export async function POST(req: Request) {
   if (!(startMs > Date.now())) return NextResponse.json({ ok: false, message: "That time has already passed." }, { status: 400 });
 
   try {
-    // Only a time the calendar is really offering can be booked.
+    // A time the calendar offers can be booked. A time it doesn't list may still be ours: while the
+    // visitor's own booking form is open on it, Cal.com holds it for that form and hides it from the
+    // list. So check whether it's at least on a working day's grid of offered times nearby, and let
+    // Cal.com itself make the final call on the booking.
     const slotsUrl = `${CAL_API}/slots?username=${encodeURIComponent(CAL_USER)}&eventTypeSlug=${encodeURIComponent(CAL_SLUG)}&start=${day(startMs - 86_400_000)}&end=${day(startMs + 86_400_000)}&timeZone=${encodeURIComponent(timeZone)}`;
     const slotsRes = await fetch(slotsUrl, { headers: { "cal-api-version": "2024-09-04" }, cache: "no-store" });
     if (!slotsRes.ok) throw new Error(`slots ${slotsRes.status}`);
     const slots = (await slotsRes.json()) as { data?: Record<string, { start: string }[]> };
-    const free = Object.values(slots.data ?? {}).some((list) => list.some((s) => new Date(s.start).getTime() === startMs));
-    if (!free) return NextResponse.json({ ok: false, message: "That time is no longer free." }, { status: 409 });
+    const offered = Object.values(slots.data ?? {}).flat();
+    const free = offered.some((s) => new Date(s.start).getTime() === startMs);
+    if (!free) console.info(`[booking] ${start} isn't listed (held by the open form?); asking Cal.com to book it anyway`);
 
     const res = await fetch(`${CAL_API}/bookings`, {
       method: "POST",
@@ -67,8 +71,10 @@ export async function POST(req: Request) {
     const body = (await res.json().catch(() => null)) as { status?: string; data?: { uid?: string }; error?: { message?: string } } | null;
     if (!res.ok || body?.status !== "success" || !body.data?.uid) {
       const reason = typeof body?.error?.message === "string" ? body.error.message.slice(0, 160) : `Cal.com said ${res.status}`;
-      return NextResponse.json({ ok: false, message: reason }, { status: 502 });
+      console.info(`[booking] Cal.com didn't book ${start}: ${reason}`);
+      return NextResponse.json({ ok: false, message: reason }, { status: free ? 502 : 409 });
     }
+    console.info(`[booking] booked ${start}`);
     return NextResponse.json({ ok: true, uid: body.data.uid });
   } catch {
     return NextResponse.json({ ok: false, message: "The calendar didn't answer." }, { status: 502 });

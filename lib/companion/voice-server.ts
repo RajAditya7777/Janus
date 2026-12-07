@@ -186,6 +186,12 @@ export function splitForSpeech(text: string, minChars = 28): string[] {
   return out.filter(Boolean);
 }
 
+import { pageActivated } from "./audio-out";
+import { dbg } from "./debug";
+
+/** Fired when the browser refuses to play Jano's voice until the visitor clicks, taps or presses a key. */
+export const AUDIO_BLOCKED_EVENT = "companion:audio-blocked";
+
 /**
  * Neural TTS via /api/tts (local Kokoro or a provider), with automatic fallback to the browser
  * voice if the server call fails, so a hiccup degrades the voice quality, never the conversation.
@@ -195,24 +201,32 @@ export class ServerTextToSpeech implements TextToSpeech {
   muted = false;
   /** Rendered sentences, so lines prepared ahead of time play the moment they are needed. */
   private audio = new Map<string, Promise<Blob>>();
+  /** Lines being prepared ahead of time: if one is needed now, ask again with "now" priority. */
+  private ahead = new Set<string>();
 
-  private fetchAudio(t: string): Promise<Blob> {
+  private fetchAudio(t: string, prefetch = false): Promise<Blob> {
     const have = this.audio.get(t);
-    if (have) return have;
-    const p = fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: t }) }).then((res) => {
+    if (have && (prefetch || !this.ahead.has(t))) return have;
+    const p: Promise<Blob> = fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: t, prefetch }) }).then((res) => {
       if (!res.ok) throw new Error(`tts ${res.status}`);
+      // A stand-in voice (the real one wasn't ready): play it, but don't keep it.
+      if (res.headers.get("x-voice-fallback")) queueMicrotask(() => this.audio.get(t) === p && this.audio.delete(t));
       return res.blob();
     });
+    if (prefetch) {
+      this.ahead.add(t);
+      p.then(() => this.ahead.delete(t), () => this.ahead.delete(t));
+    } else this.ahead.delete(t);
     this.audio.set(t, p);
-    p.catch(() => this.audio.delete(t));
-    if (this.audio.size > 80) this.audio.delete(this.audio.keys().next().value!);
+    p.catch(() => this.audio.get(t) === p && this.audio.delete(t));
+    if (this.audio.size > 120) this.audio.delete(this.audio.keys().next().value!);
     return p;
   }
 
   /** Get a line ready in the background (its first sentences), so it starts without a pause later. */
   prefetch(text: string, sentences = 2) {
     if (this.muted || !text.trim()) return;
-    for (const part of splitForSpeech(text).slice(0, sentences)) this.fetchAudio(part).catch(() => {});
+    for (const part of splitForSpeech(text).slice(0, sentences)) this.fetchAudio(part, true).catch(() => {});
   }
   private resolveCurrent: (() => void) | null = null;
   private abort: AbortController | null = null;
@@ -229,6 +243,7 @@ export class ServerTextToSpeech implements TextToSpeech {
   }
 
   async speak(text: string, hooks: SpeakHooks = {}): Promise<void> {
+    dbg(`tts.speak "${text.slice(0, 40)}" muted=${this.muted} clicked=${pageActivated()}`);
     this.cancel();
     if (this.muted) {
       this.fallback.muted = true;
@@ -250,7 +265,9 @@ export class ServerTextToSpeech implements TextToSpeech {
     try {
       let next = render(parts[0]!);
       for (; i < parts.length; i++) {
+        const t = performance.now();
         const blob = await next;
+        dbg(`  got audio for part ${i + 1}/${parts.length} after ${Math.round(performance.now() - t)}ms (${blob.size}B)${abort.signal.aborted ? " but cancelled" : ""}`);
         if (abort.signal.aborted) return;
         if (i + 1 < parts.length) next = render(parts[i + 1]!);
         const from = offsets[i]!;
@@ -274,7 +291,11 @@ export class ServerTextToSpeech implements TextToSpeech {
   }
 
   /** Plays one piece; `onStart(ms)` fires when sound actually starts, with the piece's length. */
-  private play(blob: Blob, onStart?: (ms: number) => void): Promise<void> {
+  private async play(blob: Blob, onStart?: (ms: number) => void): Promise<void> {
+    return this.playElement(blob, onStart);
+  }
+
+  private playElement(blob: Blob, onStart?: (ms: number) => void): Promise<void> {
     const url = URL.createObjectURL(blob);
     return new Promise<void>((resolve) => {
       const audio = new Audio(url);
@@ -287,11 +308,43 @@ export class ServerTextToSpeech implements TextToSpeech {
         audio.pause();
         done();
       };
-      audio.onplaying = () => onStart?.(Number.isFinite(audio.duration) ? audio.duration * 1000 : 2_000);
+      let forget: (() => void) | null = null;
+      audio.onplaying = () => {
+        dbg("  <audio> playing");
+        forget?.();
+        onStart?.(Number.isFinite(audio.duration) ? audio.duration * 1000 : 2_000);
+      };
       audio.onended = done;
       audio.onerror = done;
-      this.resolveCurrent = stop;
-      void audio.play().catch(done);
+      this.resolveCurrent = () => {
+        forget?.();
+        stop();
+      };
+      audio.play().catch((e: unknown) => {
+        dbg(`  <audio> play() REFUSED: ${(e as { name?: string })?.name}`);
+        if ((e as { name?: string })?.name !== "NotAllowedError") return done();
+        // The browser won't play sound until the visitor has clicked, tapped or pressed a key on the
+        // page (speaking "Okay Jano" doesn't count). Say so, and play the moment they do.
+        const events = ["pointerdown", "keydown", "touchstart"] as const;
+        const retry = () => {
+          forget?.();
+          audio.play().catch(done);
+        };
+        // Wait for a tap only about as long as the line lasts (24 kHz 16-bit WAV: 48 KB a second), so
+        // the conversation keeps its pace and the pup still starts listening on time.
+        const giveUp = setTimeout(() => {
+          forget?.();
+          done();
+        }, Math.min(12_000, Math.max(2_000, (blob.size / 48_000) * 1000 + 800)));
+        forget = () => {
+          clearTimeout(giveUp);
+          events.forEach((n) => window.removeEventListener(n, retry, true));
+          forget = null;
+          window.dispatchEvent(new CustomEvent(AUDIO_BLOCKED_EVENT, { detail: { blocked: false } }));
+        };
+        events.forEach((n) => window.addEventListener(n, retry, { capture: true, once: true }));
+        window.dispatchEvent(new CustomEvent(AUDIO_BLOCKED_EVENT, { detail: { blocked: true } }));
+      });
     });
   }
 

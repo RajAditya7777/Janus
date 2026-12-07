@@ -19,13 +19,40 @@ JANUS FACTS (answer only from these, the live freight data, and the visible page
 - Investors page: offers exposure to trade finance, with risk priced from invoice data, shipment flows and payment history; reporting on funded invoices; defined tenors and predictable repayment. An investment memo can be requested.
 - Team (co-founders): Philipp Tessmann (growth and operations, former freight operator), Newton Davis (product and finance, VC and private equity background), Tammo Depping (technology, software architect).
 - Company: Janus Technologies GmbH, Hamburg, Germany. Contact hello@janus.solutions. Talks in German and English. Hosting in Germany.
-- Not on the site (say you don't know, offer a demo instead): pricing, funding, customer names, headcount.
+- After you connect (what happens): Janus links to the forwarder's TMS and inbox/documents, then reads carrier rates, quotes, bookings and invoices automatically. It audits each carrier invoice against contracted rates before payment, tracks profit per shipment, and feeds structured data back into the TMS, which stays the system of record. Open receivables can be turned into working capital. Many parts work out of the box; deeper workflow integrations depend on carriers, transport modes and the age of your systems; modules can run independently.
+- Fees: the site publishes no transaction fees or pricing. Only say that payments settle near-instantly and cost less than traditional banking rails, and that the team shares exact pricing on a demo call. Never state a percentage or amount.
+- Not on the site (say you don't know, offer a demo instead): pricing and transaction fees, funding, customer names, headcount.
 
 FREIGHT DATA: a live freight back office (the user's freight-mcp) can be queried with the tools: financial health (outstanding receivables), money leakage (shipments whose actual cost exceeded the expected cost), shipment stats, receivables (unpaid invoices that trap cash) and financing offers for a receivable. These show what Janus does on real numbers. Financing offers are simulated. You never create financing records or move money.
 `.trim();
 
 /** Short answers the offline planner gives without an LLM. */
-export const FAQ: { match: RegExp; answer: string; workflow?: string; suggestions?: string[] }[] = [
+export const FAQ: { match: RegExp; answer: string; workflow?: string; suggestions?: string[]; curated?: boolean }[] = [
+  // Curated answers: used word for word (no model), so common questions always get the same polished reply.
+  {
+    curated: true,
+    match: /\bhow long\b.*\b(start|get started|set ?up|onboard|take|integrat|go live)\b/i,
+    answer: "Many parts of Janus work out of the box, so you can start quickly. Deeper workflow setups depend on your carriers, transport modes and how old your systems are, and each module can run on its own. The team can give you a timeline on a demo call.",
+    suggestions: ["Book a demo", "Which TMSs work?"],
+  },
+  {
+    curated: true,
+    match: /\b(what happens|what (do|will) (i|we) get|what'?s next|what then)\b.*\b(connect|onboard|integrat|sign ?up|join|link|set ?up)\b|\b(after|once|when)\b.*\b(connect|integrate|link|onboard|sign ?up)\b.*\b(janus|business|tms|company|account|data|freight)\b|\bonboarding\b|\bget(ting)? started\b/i,
+    answer: "Once you connect your TMS and inbox, Janus starts reading your carrier rates, quotes and invoices automatically. It audits every carrier invoice before you pay, tracks profit on each shipment, and feeds clean data back into your TMS, which stays your system of record. Many parts work out of the box, and unpaid invoices can be turned into cash.",
+    suggestions: ["How long to get started?", "What are the fees?", "Book a demo"],
+  },
+  {
+    curated: true,
+    match: /\b(fees?|pric(e|es|ing)|commissions?|subscription|what does (it|janus) cost|how much (does|will|would|is) (it|janus|this|that)\b.*\b(cost|charge)|cost of janus)\b/i,
+    answer: "Janus doesn't publish its transaction fees on the site. What I can tell you is that payments settle near-instantly and cost less than traditional banking rails. The team shares exact pricing on a short demo call. Want me to open the booking form?",
+    suggestions: ["Book a demo", "How does it work?"],
+  },
+  {
+    curated: true,
+    match: /\b(replace|instead of|switch from|get rid of)\b.*\b(my )?tms\b|\bdoes janus replace\b/i,
+    answer: "No, Janus works alongside your TMS. It handles the parts most TMS platforms struggle with, like rate ingestion, quoting, invoice audits and payments, then feeds the clean data back into your TMS.",
+    suggestions: ["Which TMSs work?", "Book a demo"],
+  },
   {
     match: /\b(what (is|does)|explain|tell me about|who are) (janus|this|you guys|the company|this (site|company))\b|\bjanus\b.*\b(do|does)\b/i,
     answer: "Janus is the financial OS for global freight. It turns messy carrier rates into quotes, audits every carrier invoice before you pay, and turns unpaid invoices into cash. Want me to show you how the money moves?",
@@ -58,11 +85,6 @@ export const FAQ: { match: RegExp; answer: string; workflow?: string; suggestion
   {
     match: /\b(where|location|based|address|contact|email)\b/i,
     answer: "Janus Technologies is based in Hamburg, Germany. You can reach them at hello at janus dot solutions, or I can open the demo form for you.",
-    suggestions: ["Book a demo"],
-  },
-  {
-    match: /\b(price|pricing|cost|how much|fee)\b/i,
-    answer: "Pricing isn't published on the site. The team shares it on a short demo call; want me to open the form?",
     suggestions: ["Book a demo"],
   },
   {

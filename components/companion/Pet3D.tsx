@@ -489,6 +489,11 @@ export function Pet3D(props: Pet3DProps) {
     const loop = (now: number) => {
       frame = requestAnimationFrame(loop);
       if (document.hidden) return;
+      // Sitting still (idle, nothing moving, no trick playing) it only needs ~30 frames a second:
+      // half the GPU and CPU work for the same look.
+      const pm = propsRef.current;
+      const calmNow = pm.state === "idle" && !pm.reaction && petMotion.frame.speed < 4 && petMotion.frame.phase === "ground" && !reactionRef.current;
+      if (calmNow && now - last < 30) return;
       dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const t = now / 1000;

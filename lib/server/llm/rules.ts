@@ -93,7 +93,12 @@ const TOOL_LINES: Record<FreightTool, (d: Record<string, unknown>) => string> = 
   get_financing_offers: (d) => (d.bestNet ? `For ${d.receivable}, the best simulated offer: ${d.bestNet}. You'd decide; I never finance anything for you.` : String(d.error ?? "There's no open invoice to finance.")),
 };
 
+/** A question with a hand-written answer (fees, what happens after connecting…): used as written, ahead of everything else. */
+export const curatedFaq = (utterance: string) => FAQ.find((f) => f.curated && f.match.test(utterance));
+
 export async function planWithRules(utterance: string): Promise<CompanionReply> {
+  const curated = curatedFaq(utterance);
+  if (curated) return CompanionReplySchema.parse({ engine: "rules" as const, toolCalls: [], cards: [] as Card[], speech: curated.answer, suggestions: curated.suggestions ?? [] });
   const intent = detectIntent(utterance);
   const base = { engine: "rules" as const, toolCalls: [], cards: [] as Card[] };
 

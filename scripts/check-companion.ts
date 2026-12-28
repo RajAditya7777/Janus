@@ -221,7 +221,7 @@ expect("what does janus do for freight forwarders in europe", null);
   for (const text of ["what is a demo", "how does janus work", "11 pm"]) if (hasBookingIntent(text)) fail(`intent: "${text}" is not a booking request`);
   const names: [string, string | null][] = [
     ["my name is aditya raj", "Aditya Raj"],
-    ["Priya Shah.", "Aditya Raj"],
+    ["Priya Shah.", "Priya Shah"],
     ["it's priya shah and my email is p at x dot com", "Priya Shah"],
     ["yes", "Yes"],
     ["a d i t y a space r a j", "Aditya Raj"],

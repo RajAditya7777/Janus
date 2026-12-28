@@ -221,7 +221,7 @@ expect("what does janus do for freight forwarders in europe", null);
   for (const text of ["what is a demo", "how does janus work", "11 pm"]) if (hasBookingIntent(text)) fail(`intent: "${text}" is not a booking request`);
   const names: [string, string | null][] = [
     ["my name is aditya raj", "Aditya Raj"],
-    ["Aditya Raj.", "Aditya Raj"],
+    ["Priya Shah.", "Aditya Raj"],
     ["it's priya shah and my email is p at x dot com", "Priya Shah"],
     ["yes", "Yes"],
     ["a d i t y a space r a j", "Aditya Raj"],
@@ -251,14 +251,14 @@ expect("what does janus do for freight forwarders in europe", null);
   for (const t of ["Yes.", "Yeah.", "Ya", "yes please", "No, thank you."]) if (!isBareYesNo(t)) fail(`isBareYesNo: ${t}`);
   for (const t of ["book it", "say yes to book it", "yes or no", "now"]) if (isBareYesNo(t)) fail(`isBareYesNo should not: ${t}`);
   for (const t of ["Thank you very much.", "Praise be to God.", "Thank you for watching this video and see you"]) if (!isNoise(t)) fail(`isNoise: ${t}`);
-  for (const t of ["Yes.", "No, thank you.", "Aditya Raj.", "29"]) if (isNoise(t)) fail(`isNoise should not: ${t}`);
+  for (const t of ["Yes.", "No, thank you.", "Priya Shah.", "29"]) if (isNoise(t)) fail(`isNoise should not: ${t}`);
   const chat = "As you can see, Jano is adding itself by its own";
   for (const ph of ["date", "name", "confirm_name", "email", "confirm_email", "notes_ask", "confirm_book"] as const)
     for (const t of [chat, "Thank you very much.", "Praise be to God."]) {
       if (answersQuestion(ph, t, true)) fail(`answersQuestion ${ph}: "${t}" is not an answer`);
       if (looksLikeAttempt(ph, t)) fail(`looksLikeAttempt ${ph}: "${t}" is not an attempt`);
     }
-  const answers: [Parameters<typeof answersQuestion>[0], string][] = [["date", "29th December."], ["date", "Ya"], ["name", "My name is Aditya Raj."], ["name", "Aditya Raj."], ["confirm_name", "Yes."], ["email", "aditya.raj at gmail.com"], ["confirm_email", "Yeah."], ["notes_ask", "No, thank you."], ["confirm_book", "Yes."]];
+  const answers: [Parameters<typeof answersQuestion>[0], string][] = [["date", "29th December."], ["date", "Ya"], ["name", "My name is Priya Shah."], ["name", "Priya Shah."], ["confirm_name", "Yes."], ["email", "priya.shah at gmail.com"], ["confirm_email", "Yeah."], ["notes_ask", "No, thank you."], ["confirm_book", "Yes."]];
   for (const [ph, t] of answers) if (!answersQuestion(ph, t, true)) fail(`answersQuestion ${ph}: "${t}" is an answer`);
   if (!looksLikeAttempt("email", "Aditya Raj gmail com") || !looksLikeAttempt("date", "29 of the Sambhava Gita.")) fail("looksLikeAttempt");
   for (const t of ["yes", "confirm and book it", "book it", "yeah go ahead"]) if (!saysBookNow(t)) fail(`saysBookNow: ${t}`);

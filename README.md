@@ -39,44 +39,36 @@ This repo is a rebuild of the [Janus](https://janus.solutions) marketing site ("
 ## System design
 
 ```mermaid
-flowchart LR
-  subgraph Browser
-    Mic[Microphone] --> VAD[Voice activity detection]
-    VAD --> Wake[Wake word and commands]
-    Wake --> Engine[Companion engine<br/>state machine]
-    Engine --> Guide[Guide<br/>walk, highlight, tap]
-    Guide --> Pet[3D pup<br/>three.js + physics]
-    Engine --> Player[Audio player + speech bubble]
+flowchart TB
+  subgraph browser [Browser]
+    Mic["Microphone<br/>voice detection + wake word"] --> Engine["Companion engine<br/>state machine"]
+    Engine --> Pet["Guide + 3D pup<br/>walk, highlight, tap"]
   end
 
-  subgraph Next.js server
+  subgraph server [Next.js server]
     STT["/api/stt"]
-    Companion["/api/companion"]
+    Companion["/api/companion<br/>rules first, then the model"]
     TTS["/api/tts"]
     Booking["/api/booking"]
-    Freight["/api/freight"]
-    Planner{Planner}
-    Rules[Rules]
-    LLM[LLM orchestrator]
-    Audit[Schema + registry audit]
+    Companion --> Audit["Schema + registry audit"]
   end
 
-  subgraph Colab GPU
-    Whisper[Whisper large-v3]
-    F5[F5-TTS voice clone]
+  subgraph outside [Outside services]
+    Whisper["Whisper large-v3<br/>Colab GPU"]
+    Model["Language model<br/>OpenAI-compatible"]
+    F5["F5-TTS voice clone<br/>Colab GPU"]
+    Cal["Cal.com"]
   end
 
-  VAD -- audio clip --> STT --> Whisper
-  Engine -- question + page --> Companion --> Planner
-  Planner -- clear request --> Rules --> Audit
-  Planner -- open question --> LLM --> Audit
+  Mic -- audio --> STT --> Whisper
+  Engine -- question --> Companion
+  Companion -- open questions --> Model
   Audit -- speech + safe steps --> Engine
   Engine -- line to say --> TTS --> F5
-  TTS -. saved lines .-> Disk[(.voice-cache)]
-  Engine -- after a spoken yes --> Booking --> Cal[Cal.com]
-  Engine --> Freight --> MCP[freight-mcp backend]
-  LLM -. model API .-> Model[Any OpenAI-compatible model]
+  Engine -- after a spoken yes --> Booking --> Cal
 ```
+
+Two smaller routes are left out of the picture: `/api/freight` reads numbers from an optional freight backend, and `/api/pdf` reads an uploaded invoice.
 
 Three decisions shape the design:
 

@@ -65,6 +65,16 @@ export function PetLayer() {
     window.addEventListener(AUDIO_BLOCKED_EVENT, on);
     return () => window.removeEventListener(AUDIO_BLOCKED_EVENT, on);
   }, []);
+  const [micHint, setMicHint] = useState<"opening" | "live" | null>(null);
+  const micAnnounced = useRef(false);
+  useEffect(() => {
+    if (!voice.wake || voice.wakeWaitingForClick || micAnnounced.current) return;
+    if (!voice.wakeLive) return setMicHint("opening");
+    micAnnounced.current = true;
+    setMicHint("live");
+    const t = setTimeout(() => setMicHint(null), 5_000);
+    return () => clearTimeout(t);
+  }, [voice.wake, voice.wakeWaitingForClick, voice.wakeLive]);
   const micLevel = useMicLevel();
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const lastReaction = useRef<Reaction | null>(null);
@@ -189,8 +199,9 @@ export function PetLayer() {
     }
   };
   useEffect(() => {
-    if (panelOpen || run || view) dismissIntro();
-  }, [panelOpen, run, view]);
+    // Also the moment a conversation starts: the welcome card used to stay up and hide Jano's words.
+    if (panelOpen || run || view || (intro && (bubble || petState !== "idle"))) dismissIntro();
+  }, [panelOpen, run, view, intro, bubble, petState]);
 
 
   // Track the target through scroll, resize and layout shifts. The highlight box is moved directly
@@ -725,7 +736,7 @@ export function PetLayer() {
                 <button type="button" onClick={guide.back} disabled={!run || run.index === 0 || run.status === "done"}>
                   <ChevronLeft size={13} /> Back
                 </button>
-                <button type="button" className="primary" onClick={run && run.status !== "done" ? guide.completeStep : guide.cancel}>
+                <button type="button" className="primary" onClick={run && run.status !== "done" ? guide.completeStep : guide.dismiss}>
                   {run && run.status !== "done" ? "Next" : "Got it"} <ChevronRight size={13} />
                 </button>
                 <button type="button" className="close" aria-label="Close guide" onClick={guide.cancel}>
@@ -785,7 +796,7 @@ export function PetLayer() {
               <span className="dot" /> {PET_NAME} · your Janus guide
             </p>
             <p className="pet-intro-title">Hi, I&apos;m {PET_NAME}!</p>
-            <p className="pet-intro-body">Need any help? I can show you how Janus turns a freight order into cash in the bank. Tap a button, or just talk to me.</p>
+            <p className="pet-intro-body">Need any help? I can show you how Janus turns a freight order into cash in the bank. Tap a button, or {voice.wakeWaitingForClick ? <>click anywhere and say “Okay {PET_NAME}”.</> : <>just say “Okay {PET_NAME}”.</>}</p>
             <div className="pet-intro-actions">
               <button
                 type="button"
@@ -842,6 +853,12 @@ export function PetLayer() {
         {voice.wakeWaitingForClick && !audioBlocked && !intro && !panelOpen && (
           <motion.div key="click-first" className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2 - 150, -30, 8, viewport.width - 320)}>
             Click anywhere on the page, then say “Okay Jano”
+          </motion.div>
+        )}
+        {/* The click opened the microphone: say when it is really listening, so the first command isn't lost */}
+        {micHint && !voice.wakeWaitingForClick && !audioBlocked && !intro && !panelOpen && !showBubble && petState === "idle" && (
+          <motion.div key={micHint} className="pet-hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={follow(PET.width / 2 - 110, -30, 8, viewport.width - 250)}>
+            <Mic size={12} /> {micHint === "live" ? `I'm listening. Say “Okay ${PET_NAME}”` : "Turning my ears on…"}
           </motion.div>
         )}
         {/* Muted: say so while it talks, so silence never looks like a broken voice */}

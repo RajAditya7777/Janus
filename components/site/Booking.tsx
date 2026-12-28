@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BOOKING_EVENT, setCalReady, CAL_ASSUME_EVENT, CAL_DRIVE_EVENT, CAL_POINT_EVENT, type CalPoint, CAL_LINK, CAL_LINK_DROPDOWN, CAL_STEP_EVENT, type BookingMode, type CalPrefill, type CalStep } from "@/lib/site/booking";
 import { calInline } from "@/lib/site/cal-embed";
+import { calLayout, type Box } from "@/lib/site/cal-layout";
 
 /**
  * Renders the Cal.com booking exactly where the live site does: a 500×800 dropdown under the nav
@@ -33,6 +34,8 @@ export function Booking() {
   // Cal.com's layout shrinks with the pop-up's width, so the anchors follow the measured width.
   const frameRef = useRef<HTMLDivElement>(null);
   const [frameW, setFrameW] = useState(1152);
+  // The rings on the chosen day and time only show over a loaded calendar, never over a blank one.
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     const onPoint = (e: Event) => setPoint((e as CustomEvent<CalPoint>).detail);
@@ -92,10 +95,13 @@ export function Booking() {
       if (type === "__iframeReady") {
         readyAt = 0;
         setCalReady(false);
+        setLoaded(false);
       }
-      if (type === "bookerReady") {
+      // `linkReady` comes as soon as the calendar is on screen, `bookerReady` about five seconds later.
+      if ((type === "linkReady" || type === "bookerReady") && !readyAt) {
         readyAt = performance.now();
         setCalReady(true);
+        setLoaded(true);
         emit(floorRef.current ?? "ready");
       }
       // Cal.com fetches availability on its own now and then, so that alone proves nothing. The first
@@ -144,6 +150,7 @@ export function Booking() {
       if (pf.notes) extra.notes = pf.notes;
     }
     setCalReady(false);
+    setLoaded(false);
     calInline(hostRef.current, mode === "dropdown" ? CAL_LINK_DROPDOWN : CAL_LINK, mode === "dropdown" ? "janusDropdown" : "janusModal", extra);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, prefill.date, prefill.slot, syncTick]);
@@ -186,7 +193,7 @@ export function Booking() {
     <div className="cal-modal" role="dialog" aria-label="Schedule a demo" onMouseDown={(e) => e.target === e.currentTarget && setMode(null)}>
       <div ref={frameRef} className="cal-modal-frame" style={{ minHeight: height }} data-companion="cal-booking">
         <div ref={hostRef} className="cal-host" />
-        <CalAnchors step={step} height={height} point={point} frameW={frameW} typed={synced ? {} : { name: prefill.name, email: prefill.email, notes: prefill.notes }} />
+        <CalAnchors step={step} height={height} point={point} frameW={frameW} loaded={loaded} typed={synced ? {} : { name: prefill.name, email: prefill.email, notes: prefill.notes }} />
         {prefill.confirmed && (
           <div className="cal-confirmed" role="status">
             <b>You&apos;re booked!</b>
@@ -200,40 +207,32 @@ export function Booking() {
 }
 
 /**
- * Click-through anchors laid over the Cal.com layout (centred card, 1040 wide in the calendar view,
- * 760 wide in the details form), so the pet can point at "the days", "the times", "your name"…
+ * Click-through anchors laid over the Cal.com layout (see cal-layout.ts for the measurements), so the pet
+ * can point at "the days", "the times", "your name"…
  */
-function CalAnchors({ step, height, point, frameW, typed }: { step: CalStep; height: number; point: CalPoint; frameW: number; typed: { name?: string; email?: string; notes?: string } }) {
+function CalAnchors({ step, height, point, frameW, loaded, typed }: { step: CalStep; height: number; point: CalPoint; frameW: number; loaded: boolean; typed: { name?: string; email?: string; notes?: string } }) {
   const form = step === "form" || step === "booked";
-  const box = (id: string, left: number, top: number, width: number, h: number) => (
-    <span key={id} className="cal-anchor" data-companion={id} style={{ left: `calc(50% + ${left}px)`, top, width, height: h }} aria-hidden />
-  );
+  const at = (b: Box) => ({ left: `calc(50% + ${b.left}px)`, top: b.top, width: b.width, height: b.height });
+  const box = (id: string, b: Box) => <span key={id} className="cal-anchor" data-companion={id} style={at(b)} aria-hidden />;
   void height;
-  // Month view: profile | days | times. The card is 1040 wide at most; the day grid is centred and its
-  // cells shrink with the pop-up (measured: 65px apart at 1152 wide, 36px at 819 wide).
-  const card = Math.min(1040, frameW - 56);
-  const pitch = Math.max(26, Math.min(65.2, 65.2 + (frameW - 1152) * 0.0871));
-  const cellBox = (date: string) => {
-    const [y, m, d] = date.split("-").map(Number) as [number, number, number];
-    const idx = new Date(y, m - 1, 1).getDay() + d - 1;
-    const size = pitch * 0.8;
-    return { left: ((idx % 7) - 3) * pitch - size / 2, top: 128 + Math.floor(idx / 7) * pitch * 0.98 - size / 2, size };
-  };
-  const timesLeft = card / 2 - 280;
-  const cell = point.date ? cellBox(point.date) : null;
+  const l = calLayout(frameW);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const month = point.month ?? point.date?.slice(0, 7) ?? today.slice(0, 7);
+  const day = point.date ? l.day(point.date, month, today) : null;
+  const time = l.time(point.slotIndex ?? 0, month, today);
   return (
     <div className="cal-anchors">
-      {!form && [box("cal-profile", -card / 2, 22, 280, 230), box("cal-days", -pitch * 3.5, 62, pitch * 7, pitch * 5.4), box("cal-times", timesLeft, 52 + (point.slotIndex ?? 0) * 50, 280, 44)]}
-      {!form && cell && box("cal-date-cell", cell.left, cell.top, cell.size, cell.size)}
-      {!form && point.picked && cell && <span key="ring-day" className="cal-ring" style={{ left: `calc(50% + ${cell.left}px)`, top: cell.top, width: cell.size, height: cell.size, borderRadius: 999 }} aria-hidden />}
-      {!form && point.picked && point.slotIndex !== undefined && <span key="ring-time" className="cal-ring" style={{ left: `calc(50% + ${timesLeft}px)`, top: 52 + point.slotIndex * 50, width: 280, height: 44 }} aria-hidden />}
-      {!form && (point.monthsAhead ?? 0) > 0 && box("cal-next-month", pitch * 3.5 - 38, 17, 28, 28)}
-      {form && [box("cal-name", -18, 44, 377, 38), box("cal-email", -18, 114, 377, 38), box("cal-notes", -18, 184, 377, 78), box("cal-confirm", 276, 390, 82, 38)]}
+      {!form && [box("cal-profile", l.profile), box("cal-days", l.days), box("cal-times", time), box("cal-next-month", l.next)]}
+      {!form && day && box("cal-date-cell", day)}
+      {!form && loaded && point.picked && day && <span key="ring-day" className="cal-ring" style={{ ...at(day), borderRadius: 8 }} aria-hidden />}
+      {!form && loaded && point.picked && point.slotIndex !== undefined && <span key="ring-time" className="cal-ring" style={at(time)} aria-hidden />}
+      {form && [box("cal-name", l.name), box("cal-email", l.email), box("cal-notes", l.notes), box("cal-confirm", l.confirm)]}
       {form && step === "form" && (
         <>
-          {typed.name && <TypedText key={`n${typed.name}`} text={typed.name} left={-18} top={44} width={377} height={38} />}
-          {typed.email && <TypedText key={`e${typed.email}`} text={typed.email} left={-18} top={114} width={377} height={38} />}
-          {typed.notes && <TypedText key={`t${typed.notes}`} text={typed.notes} left={-18} top={184} width={377} height={78} multiline />}
+          {typed.name && <TypedText key={`n${typed.name}`} text={typed.name} {...l.name} />}
+          {typed.email && <TypedText key={`e${typed.email}`} text={typed.email} {...l.email} />}
+          {typed.notes && <TypedText key={`t${typed.notes}`} text={typed.notes} {...l.notes} multiline />}
         </>
       )}
     </div>

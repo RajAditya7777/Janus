@@ -882,17 +882,27 @@
   position: absolute;
   display: flex;
   align-items: center;
-  padding: 0 12px;
+  padding: 0 16px;
   box-sizing: border-box;
   overflow: hidden;
   white-space: nowrap;
-  font: 400 14px/1.4 Inter, system-ui, sans-serif;
-  color: #111827;
+  font: 400 14px/20px Inter, system-ui, sans-serif;
+  color: #262626;
 }
 .cal-typed.multi {
-  align-items: flex-start;
-  padding-top: 9px;
+  display: block;
+  padding-top: 10px;
   white-space: pre-wrap;
+  isolation: isolate;
+}
+/* Covers the field's own grey placeholder, inside its border. */
+.cal-typed.multi::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  z-index: -1;
+  border-radius: 8px;
+  background: #fff;
 }
 .cal-caret {
   display: inline-block;
@@ -937,6 +947,19 @@
 }
 .cal-confirmed small {
   opacity: 0.6;
+}
+/* The calendar follows the visitor's light or dark mode (theme: "auto"), so what is drawn over it does too. */
+@media (prefers-color-scheme: dark) {
+  .cal-typed {
+    color: #f4f4f4;
+  }
+  .cal-typed.multi::before {
+    background: #1d1d1d;
+  }
+  .cal-confirmed {
+    background: rgba(23, 23, 23, 0.97);
+    color: #f4f4f4;
+  }
 }
 
 /* ── Small screens ── */

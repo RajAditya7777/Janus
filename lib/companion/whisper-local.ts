@@ -168,6 +168,24 @@ export class LocalSpeechToText implements SpeechToText {
   onError?: SpeechToText["onError"];
   onLevel?: (level: number) => void;
 
+  /**
+   * While this returns true (Jano is talking or showing something), speech is also checked about once
+   * a second *before* it ends, so "Okay Jano" interrupts straight away instead of after the pause.
+   */
+  spotWhile?: () => boolean;
+  /** Does this partial transcript contain the wake word? */
+  isWake?: (text: string) => boolean;
+  /** The wake word was just heard mid-speech. The full sentence still arrives through onFinal. */
+  onSpot?: () => void;
+  private recent: { data: Float32Array; voiced: boolean }[] = [];
+  private spotBusy = false;
+  private transcribing = 0;
+  /** Someone is speaking right now, or what they just said is still being turned into text. */
+  get hearing() {
+    return !!this.clip || this.transcribing > 0;
+  }
+  private spotAt = 0;
+
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private node: ScriptProcessorNode | null = null;
@@ -178,6 +196,8 @@ export class LocalSpeechToText implements SpeechToText {
   private preroll: Float32Array[] = [];
   private clip: Float32Array[] | null = null;
   private busy = Promise.resolve();
+  /** Bumped by every start() and stop(), so a slow microphone can't open after it was stopped. */
+  private attempt = 0;
   /** Bumped by stop(): a transcription still running for an older turn is thrown away. */
   private turn = 0;
 
@@ -192,9 +212,14 @@ export class LocalSpeechToText implements SpeechToText {
     if (!this.supported) return this.onError?.("unsupported");
     if (this.active) return;
     if (!this.opts.transcribe) preloadWhisper();
+    const attempt = ++this.attempt;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      // Stopped (or started again) while the browser was still opening the microphone: let this one go.
+      if (attempt !== this.attempt) return stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
     } catch (e) {
+      if (attempt !== this.attempt) return;
       const name = (e as DOMException).name;
       return this.onError?.(name === "NotAllowedError" || name === "SecurityError" ? "not-allowed" : "other", name);
     }
@@ -212,12 +237,27 @@ export class LocalSpeechToText implements SpeechToText {
       window.addEventListener("pointerdown", kick);
       window.addEventListener("keydown", kick);
     }
+    // Headphones plugged in, another app grabbing the microphone…: carry on instead of going deaf.
+    const ctx = this.ctx;
+    ctx.onstatechange = () => {
+      if (this.ctx === ctx && this.active && ctx.state !== "running" && ctx.state !== "closed") void ctx.resume().catch(() => {});
+    };
+    if (this.opts.continuous) {
+      const track = this.stream.getAudioTracks()[0];
+      if (track)
+        track.onended = () => {
+          if (this.ctx !== ctx) return;
+          this.release();
+          void this.start();
+        };
+    }
     const rate = this.ctx.sampleRate;
     const source = this.ctx.createMediaStreamSource(this.stream);
     // ScriptProcessor is deprecated but universally available and needs no separate module file.
     this.node = this.ctx.createScriptProcessor(2048, 1, 1);
     const frameMs = (2048 / rate) * 1000;
     const prerollFrames = Math.ceil(600 / frameMs);
+    const spotFrames = Math.ceil(3_000 / frameMs);
     this.node.onaudioprocess = (e) => {
       if (!this.active) return;
       const data = new Float32Array(e.inputBuffer.getChannelData(0));
@@ -233,6 +273,8 @@ export class LocalSpeechToText implements SpeechToText {
         this.noiseFloor = this.noiseFloor * (1 - k) + rms * k;
       }
       const ev = this.vad.push(rms, frameMs, threshold);
+      this.recent.push({ data, voiced: rms >= threshold });
+      if (this.recent.length > spotFrames) this.recent.shift();
       if (this.clip) this.clip.push(data);
       else {
         this.preroll.push(data);
@@ -253,13 +295,44 @@ export class LocalSpeechToText implements SpeechToText {
         }
         this.finish(all, rate);
         if (!this.opts.continuous) this.release();
-      }
+      } else if (this.clip) this.spot(rate, frameMs);
     };
     source.connect(this.node);
     // The node must reach the destination to run; route it through a muted gain so nothing is heard.
     const mute = this.ctx.createGain();
     mute.gain.value = 0;
     this.node.connect(mute).connect(this.ctx.destination);
+  }
+
+  /** Someone is talking over Jano: is it "Okay Jano"? Looks at the last 3 seconds, one check at a time. */
+  private spot(rate: number, frameMs: number) {
+    const { transcribe } = this.opts;
+    if (!transcribe || !this.onSpot || this.spotBusy || !this.spotWhile?.() || performance.now() - this.spotAt < 700) return;
+    if (this.recent.filter((f) => f.voiced).length * frameMs < 550) return; // not enough speech for the name yet
+    this.spotAt = performance.now();
+    this.spotBusy = true;
+    const frames = this.recent.map((f) => f.data);
+    const samples = new Float32Array(frames.reduce((n, f) => n + f.length, 0));
+    let o = 0;
+    for (const f of frames) {
+      samples.set(f, o);
+      o += f.length;
+    }
+    const clip = this.clip!;
+    const from = Math.max(0, clip.length - frames.length);
+    const turn = this.turn;
+    transcribe(samples, rate)
+      .then((text) => {
+        if (turn !== this.turn || !text || !this.isWake?.(text) || !this.spotWhile?.()) return;
+        // Still the same sentence: drop what was picked up before the name and give the rest its full time.
+        if (this.clip === clip) {
+          this.clip = clip.slice(from);
+          this.vad.extend();
+        }
+        this.onSpot?.();
+      })
+      .catch(() => {})
+      .finally(() => (this.spotBusy = false));
   }
 
   private finish(clip: Float32Array, rate: number) {
@@ -272,6 +345,7 @@ export class LocalSpeechToText implements SpeechToText {
     samples.set(clip, lead);
     const turn = this.turn;
     this.onInterim?.("Transcribing…");
+    this.transcribing++;
     // One transcription at a time, in order.
     this.busy = this.busy.then(async () => {
       try {
@@ -284,6 +358,8 @@ export class LocalSpeechToText implements SpeechToText {
         if (turn !== this.turn) return;
         this.onInterim?.("");
         this.onError?.("other", (e as Error).message);
+      } finally {
+        this.transcribing--;
       }
     });
   }
@@ -291,6 +367,7 @@ export class LocalSpeechToText implements SpeechToText {
   /** Stop and discard anything still being transcribed. */
   stop() {
     this.turn++;
+    this.attempt++;
     this.onInterim?.("");
     this.release();
   }
@@ -307,6 +384,7 @@ export class LocalSpeechToText implements SpeechToText {
     this.vad.reset();
     this.clip = null;
     this.preroll = [];
+    this.recent = [];
     this.onLevel?.(0);
     this.onStateChange?.(false);
   }
@@ -328,6 +406,7 @@ export function fixAccentMishearings(text: string): string {
   return text
     .replace(/\b(janice|janis|genus|jenus|jainas|jaynus|janes|jeanus|gen us|jan us)\b/gi, "Janus")
     .replace(/\b(fright|fraight|freit|frate)(?=\s+(forward\w*|intelligence|settlement|finance|rates?|invoices?|data|operations?))/gi, "freight")
+    .replace(/\b(?:look|cook|brook|hook) me (?:at )?(a|the) (?=demo\b)/gi, "book me $1 ")
     .replace(/\bsettle ?ment\b/gi, "settlement")
     .replace(/\bcargo ?wise\b/gi, "CargoWise")
     .replace(/\b(mersk|marsk|maersk line)\b/gi, "Maersk")

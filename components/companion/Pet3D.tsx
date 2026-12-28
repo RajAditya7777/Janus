@@ -162,33 +162,58 @@ export function Pet3D(props: Pet3DProps) {
     mask.scale.set(1.08, 0.82, 0.75);
     mask.position.set(0, -0.1, 0.17);
     head.add(mask);
-    const blaze = sph(0.1, cream);
-    blaze.scale.set(0.8, 2.1, 0.5);
-    blaze.position.set(0, 0.2, 0.39);
-    head.add(blaze);
+    // Everything on the face lies on its curve. Markings and eyes used to sit on a flat plane in front of
+    // the round head, which looked right from the front but floated off the face when it turned sideways.
+    /** Front surface of the head (skull or mask, whichever is further forward) at x, y. */
+    const faceZ = (x: number, y: number) => {
+      const dome = (rx: number, ry: number, rz: number, cy: number, cz: number) => cz + rz * Math.sqrt(Math.max(0, 1 - (x / rx) ** 2 - ((y - cy) / ry) ** 2));
+      return Math.max(dome(0.497, 0.432, 0.442, 0, 0), dome(0.41, 0.312, 0.285, -0.1, 0.17));
+    };
+    /** A soft marking that hugs the face: raised a touch in the middle, its edge tucked under the fur. */
+    const marking = (cx: number, cy: number, w: number, h: number, lift: number, taper = 0) => {
+      const g = new THREE.RingGeometry(0.001, 1, 40, 10);
+      const pos = g.attributes.position as THREE.BufferAttribute;
+      const base = faceZ(cx, cy);
+      for (let i = 0; i < pos.count; i++) {
+        const u = pos.getX(i);
+        const v = pos.getY(i);
+        const x = u * w * (1 - taper * v);
+        const y = v * h;
+        pos.setXYZ(i, x, y, faceZ(cx + x, cy + y) - base + lift * (1 - (u * u + v * v)) - 0.005);
+      }
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, cream);
+      m.position.set(cx, cy, base);
+      head.add(m);
+      return m;
+    };
+    /** A spot on the face that eyes are attached to, turned to face outward like the surface there. */
+    const EYE_X = 0.168;
+    const faceSpot = (parent: THREE.Object3D, s: number, y = 0.04) => {
+      const g = new THREE.Group();
+      const x = s * EYE_X;
+      const z = faceZ(x, y);
+      g.position.set(x, y, z);
+      g.rotation.y = Math.atan((faceZ(x - 0.02, y) - faceZ(x + 0.02, y)) / 0.04) * 0.9;
+      parent.add(g);
+      return g;
+    };
+    marking(0, 0.18, 0.066, 0.215, 0.016, 0.3); // the white stripe up the forehead
     // Eyebrow dots (husky markings) that move with the expression
-    const brows = [-1, 1].map((s) => {
-      const b = sph(0.045, cream, 16);
-      b.scale.set(1.3, 0.8, 0.5);
-      b.position.set(s * 0.17, 0.19, 0.4);
-      head.add(b);
-      return b;
-    });
+    const BROW_Y = 0.185;
+    const brows = [-1, 1].map((s) => marking(s * 0.165, BROW_Y, 0.056, 0.034, 0.02));
 
     // Neck, so the head sits on the body instead of floating
     const neck = sph(0.3, fur, 28);
     neck.scale.set(1, 1.15, 1);
     neck.position.set(0, 0.32, 0.36);
     body.add(neck);
-    // Husky cheek fluff and a chest tuft
+    // Husky cheeks (one soft shape blending into the mask) and a chest tuft
     [-1, 1].forEach((s) => {
-      const f = sph(0.16, cream, 24);
-      f.scale.set(1.1, 0.85, 0.8);
-      f.position.set(s * 0.33, -0.14, 0.16);
+      const f = sph(0.2, cream, 32);
+      f.scale.set(0.9, 0.92, 0.95);
+      f.position.set(s * 0.275, -0.12, 0.13);
       head.add(f);
-      const f2 = sph(0.1, cream, 20);
-      f2.position.set(s * 0.4, -0.05, 0.08);
-      head.add(f2);
     });
     const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.24, 20), cream);
     tuft.rotation.x = Math.PI;
@@ -205,11 +230,11 @@ export function Pet3D(props: Pet3DProps) {
     snout.add(muzzle);
     const noseM = sph(0.07, nose, 24);
     noseM.scale.set(1.3, 0.85, 0.9);
-    noseM.position.set(0, 0.07, 0.18);
+    noseM.position.set(0, 0.07, 0.165);
     snout.add(noseM);
     [-1, 1].forEach((s) => {
       const n = sph(0.016, mouthMat, 10);
-      n.position.set(s * 0.032, 0.055, 0.235);
+      n.position.set(s * 0.032, 0.055, 0.22);
       snout.add(n);
       // whisker spots
       for (let i = 0; i < 3; i++) {
@@ -219,26 +244,29 @@ export function Pet3D(props: Pet3DProps) {
       }
     });
     const noseHi = sph(0.018, white, 12);
-    noseHi.position.set(-0.03, 0.1, 0.235);
+    noseHi.position.set(-0.03, 0.1, 0.217);
     snout.add(noseHi);
     const mouth = sph(0.085, mouthMat, 24);
     mouth.scale.set(1.25, 0.15, 0.6);
-    mouth.position.set(0, -0.07, 0.13);
+    mouth.position.set(0, -0.07, 0.115);
     snout.add(mouth);
     const tongue = sph(0.06, tongueMat, 20);
     tongue.scale.set(1.0, 0.45, 1.3);
     tongue.position.set(0, -0.1, 0.16);
     tongue.visible = false;
     snout.add(tongue);
-    // Little smile line
-    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.009, 8, 20, Math.PI), lineMat);
-    smile.rotation.z = Math.PI;
-    smile.position.set(0, -0.035, 0.175);
+    // Little smile: two soft curves drawn on the muzzle itself, so they stay on it from every angle
+    const smile = new THREE.Group();
     snout.add(smile);
+    const muzzleZ = (x: number, y: number) => 0.19 * Math.sqrt(Math.max(0, 1 - (x / 0.23) ** 2 - (y / 0.156) ** 2));
+    const drawn = (pts: [number, number][]) =>
+      smile.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(([x, y]) => new THREE.Vector3(x, y, muzzleZ(x, y) + 0.001))), 24, 0.0065, 8), lineMat));
+    [-1, 1].forEach((s) => drawn([[0, -0.022], [s * 0.012, -0.042], [s * 0.036, -0.052], [s * 0.062, -0.046], [s * 0.08, -0.028]]));
     const cheeks = [-1, 1].map((s) => {
       const c = sph(0.07, blush, 16);
-      c.scale.set(1.2, 0.6, 0.3);
-      c.position.set(s * 0.27, -0.12, 0.33);
+      c.scale.set(1.1, 0.6, 0.25);
+      c.position.set(s * 0.29, -0.09, 0.325);
+      c.rotation.y = s * 0.75;
       head.add(c);
       return c;
     });
@@ -248,7 +276,6 @@ export function Pet3D(props: Pet3DProps) {
     const eyeSets: Record<string, EyeSet> = {};
     const mkSet = (name: string) => {
       const g = new THREE.Group();
-      g.position.set(0, 0.04, 0.4);
       head.add(g);
       eyeSets[name] = { group: g, parts: [] };
       return eyeSets[name]!;
@@ -257,25 +284,26 @@ export function Pet3D(props: Pet3DProps) {
     const open = mkSet("open");
     const openEyes = [-1, 1].map((s) => {
       const e = new THREE.Group();
-      e.position.x = s * 0.17;
-      const ball = sph(0.085, gloss, 28);
-      ball.scale.set(1, 1.12, 0.55);
+      const ball = sph(0.09, gloss, 32);
+      ball.scale.set(1, 1.12, 0.27);
       e.add(ball);
-      const ir = sph(0.055, iris, 24);
-      ir.scale.set(1, 1.1, 0.3);
-      ir.position.z = 0.035;
+      const ir = sph(0.06, iris, 28);
+      ir.scale.set(1, 1.1, 0.2);
+      ir.position.z = 0.0155;
       e.add(ir);
-      const pupil = sph(0.03, gloss, 16);
-      pupil.scale.set(1, 1.1, 0.3);
-      pupil.position.z = 0.05;
+      const pupil = sph(0.034, gloss, 16);
+      pupil.scale.set(1, 1.1, 0.16);
+      pupil.position.z = 0.0245;
       e.add(pupil);
       const hi1 = sph(0.022, white, 12);
-      hi1.position.set(0.028 * -s + 0.01, 0.035, 0.06);
+      hi1.scale.z = 0.3;
+      hi1.position.set(0.028 * -s + 0.01, 0.035, 0.0265);
       e.add(hi1);
       const hi2 = sph(0.011, white, 10);
-      hi2.position.set(-0.02, -0.03, 0.06);
+      hi2.scale.z = 0.3;
+      hi2.position.set(-0.02, -0.03, 0.0275);
       e.add(hi2);
-      open.group.add(e);
+      faceSpot(open.group, s).add(e);
       return { e, ir, pupil };
     });
     open.parts = openEyes.map((o) => o.e);
@@ -283,16 +311,18 @@ export function Pet3D(props: Pet3DProps) {
     const happy = mkSet("happy");
     [-1, 1].forEach((s) => {
       const a = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.022, 10, 28, Math.PI), gloss);
-      a.position.set(s * 0.17, -0.02, 0.03);
-      happy.group.add(a);
+      a.position.set(0, -0.02, 0.008);
+      a.scale.z = 0.7;
+      faceSpot(happy.group, s).add(a);
     });
     // closed (sleepy) ‿ ‿
     const closed = mkSet("closed");
     [-1, 1].forEach((s) => {
       const a = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.018, 10, 28, Math.PI), gloss);
       a.rotation.z = Math.PI;
-      a.position.set(s * 0.17, 0.02, 0.03);
-      closed.group.add(a);
+      a.position.set(0, 0.02, 0.008);
+      a.scale.z = 0.7;
+      faceSpot(closed.group, s).add(a);
     });
     // shapes for hearts, stars, Zzz
     const heartShape = new THREE.Shape();
@@ -316,28 +346,28 @@ export function Pet3D(props: Pet3DProps) {
     [-1, 1].forEach((s) => {
       const h = new THREE.Mesh(heartGeo, heartMat);
       h.scale.setScalar(0.085);
-      h.position.set(s * 0.17, 0, 0.03);
-      hearts.group.add(h);
+      h.position.z = 0.012;
+      faceSpot(hearts.group, s).add(h);
       hearts.parts.push(h);
     });
     const stars = mkSet("stars");
     [-1, 1].forEach((s) => {
       const st = new THREE.Mesh(starGeo, starMat);
       st.scale.setScalar(0.085);
-      st.position.set(s * 0.17, 0, 0.03);
-      stars.group.add(st);
+      st.position.z = 0.012;
+      faceSpot(stars.group, s).add(st);
       stars.parts.push(st);
     });
     // dizzy @ @
     const dizzy = mkSet("dizzy");
     [-1, 1].forEach((s) => {
       const ring = new THREE.Group();
-      ring.position.set(s * 0.17, 0, 0.03);
+      ring.position.z = 0.014;
       ring.add(new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.014, 8, 28, Math.PI * 1.6), gloss));
       const inner = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.012, 8, 20, Math.PI * 1.5), gloss);
       inner.rotation.z = 1.5;
       ring.add(inner);
-      dizzy.group.add(ring);
+      faceSpot(dizzy.group, s).add(ring);
       dizzy.parts.push(ring);
     });
     const setEyes = (name: string) => {
@@ -787,7 +817,8 @@ export function Pet3D(props: Pet3DProps) {
       eyeSets.dizzy!.parts.forEach((d, i) => (d.rotation.z = t * 8 * (i ? 1 : -1)));
       brows.forEach((b, i) => {
         const s = i ? 1 : -1;
-        b.position.y = lerp(b.position.y, st === "listening" || sinceWake < 1 ? 0.23 : st === "error" ? 0.17 : 0.19, 0.2);
+        b.position.y = lerp(b.position.y, st === "listening" || sinceWake < 1 ? BROW_Y + 0.035 : st === "error" ? BROW_Y - 0.02 : BROW_Y, 0.2);
+        b.position.z = faceZ(b.position.x, b.position.y); // slides along the forehead, not off it
         b.rotation.z = lerp(b.rotation.z, st === "error" ? s * 0.5 : st === "thinking" ? (i ? 0.4 : 0) : 0, 0.2);
       });
       cheeks.forEach((c) => ((c.material as THREE.MeshBasicMaterial).opacity = st === "hover" || on("hearts") || st === "celebrating" ? 0.75 : 0.4));

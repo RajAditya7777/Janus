@@ -114,7 +114,7 @@ export async function planWithRules(utterance: string): Promise<CompanionReply> 
       show_integrations: "Let me take you to the Integrations page.",
       doctrine_tour: "Let me take you to the Doctrine page.",
       investors_tour: "Let me take you to the investors page.",
-      go_to_page: "On my way!",
+      go_to_page: "Okay, I'm on my way there!",
       platform_tour: "Let me walk you through the Platform page.",
       custom_form_help: "Sure! I'll point at each box of the form for you.",
       live_freight_health: "Let me pull up your live freight numbers.",

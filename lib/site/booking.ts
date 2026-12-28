@@ -41,13 +41,13 @@ export function driveBooking(patch: CalPrefill | "reset") {
 }
 
 /**
- * Where the pet should walk and tap inside the calendar: a day (with how many months ahead of the one
- * shown, so it taps the next-month arrow first) and which of the day's times. Anchors appear for it.
+ * Where the pet should walk and tap inside the calendar: a day, the month the calendar is showing at that
+ * moment (YYYY-MM), and which of the day's times. Anchors appear for whatever is really on screen.
  */
 export const CAL_POINT_EVENT = "janus:cal-point";
 export interface CalPoint {
   date?: string;
-  monthsAhead?: number;
+  month?: string;
   slotIndex?: number;
   /** The pet has tapped it: a ring stays on the day / time so the choice is plainly visible. */
   picked?: boolean;

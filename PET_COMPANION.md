@@ -7,7 +7,7 @@ Jano only guides inside these pages and that calendar. It never opens pages, gam
 Journeys (`lib/companion/workflows.ts`):
 - **how_it_works:** Platform → the order-to-cash diagram, step by step.
 - **platform_tour:** the whole Platform page, scrolling down section by section.
-- **book_demo:** the official calendar, guiding you to pick a day, a time and fill your details. You press Confirm. It also starts on its own when the visitor opens the calendar themselves ("Speak with our team"). For the smaller "Schedule a Demo" drop-down, Jano walks over and points at it.
+- **book_demo:** the official calendar, guiding you to pick a day, a time and fill your details. You can answer by voice, and it books after your "yes", or press Confirm yourself. It also starts on its own when the visitor opens the calendar themselves ("Speak with our team"). For the smaller "Schedule a Demo" drop-down, Jano walks over and points at it.
 - **janus_tour:** the whole home page, top to bottom.
 - **explain_intelligence / explain_settlement / explain_finance:** the matching Platform sections.
 - **show_integrations:** Integrations.
@@ -15,12 +15,13 @@ Journeys (`lib/companion/workflows.ts`):
 - **investors_tour:** For Investors.
 - **custom_form_help:** the Platform custom development form, box by box.
 - **live_freight_health:** your freight-mcp numbers.
-- **go_to_page:** "take me to the investors page". Jano flies to that page's link in the menu bar and taps it. On narrow screens it taps the menu button first. Once the page opens, it gives a two-sentence summary. "Explain the investors page" runs the full tour instead. The only things Jano ever taps are these site links and the menu button.
+- **go_to_page:** "take me to the investors page". Jano flies to that page's link in the menu bar and taps it. On narrow screens it taps the menu button first. Once the page opens, it gives a two-sentence summary. "Explain the investors page" runs the full tour instead. The only things Jano ever taps are these site links, the menu button and the demo button.
 
-Jano is a 3D robot that lives on every page. It greets new visitors and explains Janus. It runs an
+Jano is a 3D husky pup that lives on every page. It greets new visitors and explains Janus. It runs an
 interactive "follow one shipment" money-flow story, reads live freight data from freight-mcp, audits
 invoice PDFs and fills the demo form. It walks to real buttons and points at them, and you can talk to it.
-It **never** clicks, submits, sends, pays or finances anything. The visitor presses the last button.
+The only things it taps are the site's own links, the menu button and the demo button. It books a demo only after
+reading the details back and hearing a clear "yes". It **never** signs, pays, finances or deletes anything.
 
 ## Run it
 
@@ -47,7 +48,7 @@ start it with `npm start` in `freight-mcp/backend`). If it is down, cards show *
 | Read-only freight client (sanitises test data) | `lib/server/freight.ts` |
 | Routes | `app/api/companion`, `app/api/freight`, `app/api/pdf`, `app/api/stt`, `app/api/voice` |
 | Engine and state machine | `components/companion/CompanionProvider.tsx` |
-| 3D robot (three.js, LED face drawn on a canvas) | `components/companion/Pet3D.tsx` |
+| 3D pup (three.js) | `components/companion/Pet3D.tsx` |
 | Movement, spotlight, bubbles, first-visit intro | `components/companion/PetLayer.tsx` |
 | Chat with voice and PDF upload | `components/companion/Panel.tsx` |
 | Money-flow game, demo form, freight dashboard | `components/companion/MoneyFlow.tsx`, `Views.tsx` |
@@ -146,3 +147,17 @@ Jano moves by simple real-world physics (`lib/companion/locomotion.ts`, checked 
 - **Booking by voice:** Cal.com hides a time while your own booking form is open on it, so the server no longer rejects such a time up front; Cal.com decides. If the booking still fails, Jano asks you to press Confirm in the calendar and waits; it never starts over with "Which day".
 - **Diagnostics:** on localhost, the page writes each voice step to the site's log as `[client] …` lines (event names and timings only).
 
+## Interrupting, first command and saved lines
+
+- **Interrupting:** while Jano talks or runs a tour, speech is checked about once a second for "Okay Jano" (`spot()` in `whisper-local.ts`). When heard, Jano stops, the tour is paused, and the rest of the sentence is handled. A new question replaces the tour; "continue" carries on; ten seconds of silence resumes it. "Stop talking" only stops the current line. Only "mute" or "voice off" turn the voice off.
+- **First command after a refresh:** the first click unlocks one shared `<audio>` element (`prime()`), opens the microphone and warms up the speech server. The label "I'm listening" appears once the microphone is really open.
+- **Text and voice together:** a bubble appears when its sound starts, or after 5 seconds if the audio is late. The opening line finishes before the next one starts.
+- **The text box** closes about a second after Jano finishes an answer (data cards: 9 seconds) and at once on "Okay Jano". Tours and booking questions keep theirs. A booking question waits while Jano is listening after "Okay Jano", and is asked only if nothing is said.
+- **Silent clips:** the clone sometimes returns silence for very short lines (it did for "On my way!"). `/api/tts` checks the loudness, tries once more with a longer line, and never saves a silent clip.
+- **Speech server problems:** the page stays with the Colab server and says it is reconnecting. It no longer switches to the in-browser model, which is a large download and slows the laptop down.
+- **Saved lines:** `npm run voice:save` copies the fixed lines from Colab into `.voice-cache/` (git-ignored), so they play instantly and survive restarts. Run it again after changing a line. After changing the voice, delete the folder first. Lines with a visitor's name or email are never saved to disk.
+- **Face:** markings and eyes are placed on the curve of the head (`faceZ`, `marking`, `faceSpot` in `Pet3D.tsx`), so they stay on it from every angle.
+- **Calendar positions:** Cal.com runs in a cross-origin iframe, so its layout is measured, not read: `lib/site/cal-layout.ts` holds the numbers for each window width. From the 15th, Cal.com starts the current month on the 8th and adds the first days of the next month (`calGrid`). The pup taps only a day that is on screen; for other months it taps the arrow, opens the month, then taps the day. `npm run check:pet` guards both. If Cal.com changes its design, measure again.
+- **Spoken dates:** the speech model ends sentences with a full stop ("the 4th of December."), which the date reader must ignore. A date that has passed this year is answered with the next free times.
+- **Jano never starts by itself:** Whisper can repeat its own hint (`STT_VOCABULARY`) on unclear sound, so the hint has no wake phrase or real question in it, and echoes and repeated phrases are dropped (`isPromptEcho`). While the calendar is open, a general question is answered only after "Okay Jano". Ending the help (×, "stop") closes the listening window; "Got it" only closes the text box.
+- **Dark mode:** the calendar follows the visitor's light or dark mode, and so does everything drawn over it (`.cal-typed`, `.cal-confirmed`).

@@ -1,4 +1,5 @@
 import "server-only";
+import { isPromptEcho, STT_VOCABULARY } from "@/lib/companion/stt-hint";
 import { endpoint } from "./endpoints";
 
 /**
@@ -50,14 +51,6 @@ export function ttsEngineFromEnv(env = process.env): TtsEngine {
   if (choice === "provider") return voiceConfigFromEnv(env)?.ttsModel ? "provider" : null;
   return null;
 }
-
-/**
- * Whisper treats the prompt as "the text that came before", so a natural sentence using the
- * product's words biases it better than a bare word list (without it, "mint" comes back as "mend"
- * or "Ming"). Measured on Indian-English clips: 16.3% → 9.2% word errors with whisper-large-v3.
- */
-export const STT_VOCABULARY =
-  "Okay Jano. Hey Jano, what does Janus do? Show me Freight Intelligence, Freight Settlement and Freight Finance, the order to cash flow, invoice audits, receivables, working capital, and book a demo.";
 
 export class VoiceProviderError extends Error {
   constructor(
@@ -112,6 +105,7 @@ export async function synthesize(cfg: VoiceConfig, text: string, signal?: AbortS
 export function normaliseTranscript(text: string): string {
   const t = text.trim();
   if (/^(thank you\.?|(thank you|thanks) for watching[.!]?|you|\.+)$/i.test(t)) return "";
+  if (isPromptEcho(t)) return "";
   return applyDomainCorrections(t);
 }
 

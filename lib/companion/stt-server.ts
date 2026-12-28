@@ -45,7 +45,7 @@ export async function serverTranscribe(samples: Float32Array, rate: number): Pro
   form.set("audio", new File([pcmToWav(to16k(samples, rate), Math.min(rate, 16_000))], "speech.wav", { type: "audio/wav" }));
   // The Colab tunnel sometimes drops one request: try once more before giving up on it.
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch("/api/stt", { method: "POST", body: form }).catch(() => null);
+    const res = await fetch("/api/stt", { method: "POST", body: form, signal: AbortSignal.timeout(9_000) }).catch(() => null);
     const data = (await res?.json().catch(() => ({}))) as { ok?: boolean; text?: string } | undefined;
     if (res?.ok && data?.ok) return data.text ?? "";
     // 4xx (bad audio, rate limit) won't get better by retrying.

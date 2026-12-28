@@ -44,3 +44,6 @@ __pycache__/
 
 # Current Colab voice server addresses and tokens (written by npm run colab)
 .voice-endpoints.json
+
+# Jano's fixed lines, generated on Colab and saved here (npm run voice:save)
+.voice-cache/

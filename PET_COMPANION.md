@@ -15,11 +15,11 @@ Journeys (`lib/companion/workflows.ts`):
 - **investors_tour:** For Investors.
 - **custom_form_help:** the Platform custom development form, box by box.
 - **live_freight_health:** your freight-mcp numbers.
-- **go_to_page:** "take me to the investors page". Jano flies to that page's link in the menu bar and taps it. On narrow screens it taps the menu button first. Once the page opens, it gives a two-sentence summary. "Explain the investors page" runs the full tour instead. The only things Jano ever taps are these site links, the menu button and the demo button.
+- **go_to_page:** "take me to the investors page". Jano walks to that page's link in the menu bar and taps it. On narrow screens it taps the menu button first. Once the page opens, it gives a two-sentence summary. "Explain the investors page" runs the full tour instead. The only things Jano ever taps are these site links, the menu button and the demo button.
 
-Jano is a 3D husky pup that lives on every page. It greets new visitors and explains Janus. It runs an
-interactive "follow one shipment" money-flow story, reads live freight data from freight-mcp, audits
-invoice PDFs and fills the demo form. It walks to real buttons and points at them, and you can talk to it.
+Jano is a 3D husky pup that lives on every page. It greets new visitors and explains Janus. It
+reads live freight data from freight-mcp, audits invoice PDFs, helps with the custom development form and
+books a demo by voice. It walks to real buttons and points at them, and you can talk to it.
 The only things it taps are the site's own links, the menu button and the demo button. It books a demo only after
 reading the details back and hearing a clear "yes". It **never** signs, pays, finances or deletes anything.
 
@@ -51,7 +51,8 @@ start it with `npm start` in `freight-mcp/backend`). If it is down, cards show *
 | 3D pup (three.js) | `components/companion/Pet3D.tsx` |
 | Movement, spotlight, bubbles, first-visit intro | `components/companion/PetLayer.tsx` |
 | Chat with voice and PDF upload | `components/companion/Panel.tsx` |
-| Money-flow game, demo form, freight dashboard | `components/companion/MoneyFlow.tsx`, `Views.tsx` |
+| Data cards: freight numbers, invoice audit | `components/companion/Cards.tsx` |
+| Booking conversation: dates, times, names, emails | `lib/companion/booking-voice.ts` |
 
 ## How Jano moves
 
@@ -87,7 +88,7 @@ Jano moves by simple real-world physics (`lib/companion/locomotion.ts`, checked 
 ## Add a journey
 
 1. Add an id to `WORKFLOW_IDS` and a `case` in `buildWorkflow` (`workflows.ts`). Use only these step types:
-   - `point`, `show`, `request_input`, `call_tool`, `wait_for_user_action`, `celebrate`.
+   - `point`, `show`, `request_input`, `call_tool`, `wait_for_event`, `wait_for_user_action`, `celebrate`.
    - `stop_before_signing`, which must be the last step.
 2. Tell the model when to use it: add a line to the workflow list in `systemPrompt` (`orchestrator.ts`).
 3. Optionally add a keyword rule to `INTENTS` in `rules.ts`, so it works without an LLM.

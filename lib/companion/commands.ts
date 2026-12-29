@@ -18,17 +18,18 @@ export type ControlCommand =
   | { kind: "provide_value"; value: string };
 
 const PATTERNS: [ControlCommand["kind"], RegExp][] = [
-  // Before "stop", so "stop talking" mutes the voice instead of ending the walkthrough.
-  ["mute", /^(mute|voice off|text only|silent mode|be quiet|stop (talking|speaking)|(turn|switch) off (the |your )?voice)\b/],
+  // "Stop talking" and "be quiet" only stop what Jano is saying now. Muting for good must be asked for by
+  // name: it used to be triggered by "stop talking", and every later answer then came as silent text.
+  ["mute", /^(mute|voice off|text only|silent mode|(turn|switch) off (the |your )?voice)\b/],
   ["unmute", /^(unmute|voice on|(turn|switch) on (the |your )?voice|talk to me again)\b/],
-  ["stop", /^(stop|cancel|quit|exit|never ?mind|that'?s enough|end( the)? tour)\b/],
+  ["stop", /^(stop|cancel|quit|exit|never ?mind|that'?s enough|end( the)? tour|(be )?quiet)\b/],
   ["repeat", /^(repeat( that)?|say (that|it) again|what did you say|come again|pardon)\b/],
   ["next", /^(next|skip( this)?( step)?|continue|go on|move on|carry on|done|ok(ay)? next)\b/],
   ["back", /^(go back|back|previous( step)?)\b/],
   ["restart", /^(start (again|over)|restart|from the (top|beginning))\b/],
   // Anchored: a bare "explain" / "explain this" is the control command; "explain Gacha, I'm new" is a question for the AI.
   ["explain", /^(explain( this| that| it)?|what('?s| is| does) (this|that)( mean)?|what does (this|that) mean|i don'?t understand)\s*[.!?]*$/],
-  ["confirm", /^(yes|yeah|yep|sure|please do|do it|go ahead|fill it( in)?|ok(ay)?|confirm|correct|sounds good)\b/],
+  ["confirm", /^(yes+|yeah|yea|ya+h?|yep|yup|haan|sure|please do|do it|go ahead|fill it( in)?|ok(ay)?|confirm|correct|sounds good)\b/],
   ["decline", /^(no|nope|don'?t|not now|i'?ll do it)\b/],
 ];
 

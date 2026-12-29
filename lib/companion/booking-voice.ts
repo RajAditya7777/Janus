@@ -33,7 +33,7 @@ function clean(text: string): string {
     .replace(/\b([ap])\.\s?m\.?/g, "$1m")
     .replace(/\b(\d{1,2})\s*(?:st|nd|rd|th)\b/g, "$1")
     .replace(/[,;!?]/g, " ")
-    .replace(/(\d)\.(?!\d)/g, "$1 ")
+    .replace(/\.(?!\d)|(?<!\d)\./g, " ") // "4th of December." ends in a full stop; "1.30" keeps its dot
     .replace(/-/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -396,7 +396,7 @@ export function parseSpokenEmail(text: string): string | null {
 /** Recognisers mishear the big mail providers and ".com": "gmale.con", "g mail", "hot mail". */
 export function fixEmailDomain(domain: string): string {
   let d = domain.toLowerCase();
-  d = d.replace(/^(?:g-?mail|gmale|gmeil|gmial|jmail|gmai|gmall|gmaill)(?=\.|$)/, "gmail")
+  d = d.replace(/^(?:jim|gim|jimail|gimail|gemail)\.com$/, "gmail.com").replace(/^(?:g-?mail|gmale|gmeil|gmial|jmail|gmai|gmall|gmaill)(?=\.|$)/, "gmail")
     .replace(/^(?:hot-?mail|hotmale|hotmeil)(?=\.|$)/, "hotmail")
     .replace(/^(?:yahoo|yahu|yaho|ya-?hoo)(?=\.|$)/, "yahoo")
     .replace(/^(?:outlook|out-?look|outluk)(?=\.|$)/, "outlook")
@@ -444,12 +444,70 @@ export function isNo(text: string): boolean {
 
 /** A plain yes: "yes", "yeah sure", "please do", "go ahead". Never matches inside a longer sentence of other content. */
 export function isYes(text: string): boolean {
-  return /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|go ahead|do it|correct|right|that'?s right|absolutely|of course|confirm(?:ed)?|book it|book|confirm and book)\b/i.test(text);
+  return /^\s*(?:yes+|yeah|yea|ya+h?|yep|yup|haan|sure|ok(?:ay)?|please|go ahead|do it|correct|right|that'?s right|absolutely|of course|confirm(?:ed)?|book it|book|confirm and book)\b/i.test(text);
 }
 
 /** "Please confirm and book it", "confirm", "book it": a clear instruction to book. */
 export function saysBookNow(text: string): boolean {
   return /\b(?:confirm|book it|book this|book that|go ahead and book|schedule it)\b/i.test(text) || (isYes(text) && text.trim().split(/\s+/).length <= 5);
+}
+
+const wordCount = (t: string) => t.trim().split(/\s+/).filter(Boolean).length;
+
+/** What Whisper "hears" in room noise and silence. Nobody said it, so it is never an answer. */
+export function isNoise(text: string): boolean {
+  const t = text.toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim();
+  return !/\d/.test(text) && (!t || /^(?:(?:ok(?:ay)?|so) )?(?:thank you(?: (?:very|so) much)?|thanks(?: a lot)?|thank(?:s| you) for (?:watching|listening).*|(?:please )?(?:like and )?subscribe.*|praise be to god|you|bye(?: bye)?|see you.*|well done|u+h+|u+m+|h+m+)$/.test(t));
+}
+
+/** Just "yes" or "no" (never a piece of a question Jano is reading out, like "book it"). */
+export function isBareYesNo(text: string): boolean {
+  return /^\W*(?:yes+|yeah|yea|ya+h?|yep|yup|haan|no|nope|nah)(?:[\s,.!]+(?:yes+|yeah|please|no|thank you|thanks|correct|right|it is|that'?s right))*\W*$/i.test(text);
+}
+
+export type AskPhase = "date" | "name" | "confirm_name" | "email" | "confirm_email" | "notes_ask" | "notes" | "confirm_book" | "done";
+
+/**
+ * Said while Jano is still asking: is it really the answer? The visitor may be talking to someone else (or
+ * to a camera), so anything that doesn't clearly answer this question is ignored without a word.
+ */
+export function answersQuestion(phase: AskPhase, text: string, dayShown = false): boolean {
+  if (isNoise(text)) return false;
+  const n = wordCount(text);
+  const done = n <= 4 && /\b(?:done|finished)\b/i.test(text);
+  const yesNo = n <= 5 && (isYes(text) || isNo(text));
+  switch (phase) {
+    case "date":
+      return done || (n <= 14 && !!(parseBookingDate(text) || parseBookingTime(text))) || (dayShown && (yesNo || (n <= 5 && pickOrdinal(text, 3) !== null)));
+    case "name":
+      return done || !!parseSpelledLetters(text) || (!!parseSpokenName(text) && (/\b(?:name is|name's|i am|i'm|call me)\b/i.test(text) || (n <= 3 && !yesNo && text.trim().split(/\s+/).every((w) => /^\p{Lu}/u.test(w)))));
+    case "confirm_name":
+      return done || yesNo || !!parseSpelledLetters(text);
+    case "email":
+      return done || !!parseSpokenEmail(text);
+    case "confirm_email":
+      return done || yesNo || !!parseSpokenEmail(text);
+    case "notes_ask":
+      return done || yesNo;
+    case "notes":
+      return true;
+    case "confirm_book":
+      return yesNo || (n <= 8 && saysBookNow(text));
+    default:
+      return false;
+  }
+}
+
+/**
+ * Not understood, but was it at least meant as an answer? Only then is it worth saying "I didn't catch
+ * that". Longer talk with nothing of the kind in it was for somebody else: Jano just keeps listening.
+ */
+export function looksLikeAttempt(phase: AskPhase, text: string): boolean {
+  if (isNoise(text)) return false;
+  const n = wordCount(text);
+  if (phase === "email" || phase === "confirm_email") return n <= 4 || /@|\b(?:at the rate|dot|g ?mail|e-?mail|mail|yahoo|outlook|hotmail)\b|\.(?:com|in|org|net|io)\b/i.test(text) || !!parseSpelledLetters(text);
+  if (phase === "date") return n <= 4 || (n <= 14 && (/\d/.test(text) || new RegExp(`\\b(?:${Object.keys(MONTHS).filter((m) => m !== "may" && m !== "mar").join("|")}|${WEEKDAYS.join("|")})\\b`, "i").test(text)));
+  return n <= 6;
 }
 
 /** Cleans dictated notes: removes lead-ins ("write", "add a note that") and trailing "that's it". */

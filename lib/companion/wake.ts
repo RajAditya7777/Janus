@@ -28,6 +28,9 @@ export function parseWake(text: string): { woke: boolean; rest: string } {
   return { woke: true, rest: text.slice(m.index + m[0].length).trim() };
 }
 
+/** A greeting plus the name, anywhere in the text (never the bare name): safe to act on mid-sentence. */
+export const hasWakePhrase = (text: string) => WAKE_RE.test(text);
+
 export type WakeEngine = "browser" | "local" | "server";
 
 export class WakeListener {
@@ -39,6 +42,11 @@ export class WakeListener {
   onInterim?: (text: string) => void;
   onLevel?: (level: number) => void;
   onError?: (kind: string) => void;
+  /** The microphone really opened or closed. */
+  onLive?: (live: boolean) => void;
+  /** "Okay Jano" heard while `spotWhile` holds (Jano is talking): the visitor is interrupting. */
+  onSpot?: () => void;
+  spotWhile?: () => boolean;
 
   constructor(engine: WakeEngine) {
     this.rec =
@@ -50,7 +58,17 @@ export class WakeListener {
     // The same open microphone hears both the name and the question, so nothing is clipped
     // by switching microphones in between.
     this.rec.onFinal = (t) => this.onHeard?.(t);
-    this.rec.onInterim = (t) => this.onInterim?.(t);
+    this.rec.onInterim = (t) => {
+      this.onInterim?.(t);
+      // The browser's own recogniser reports words as they are spoken.
+      if (engine === "browser" && this.spotWhile?.() && hasWakePhrase(t)) this.onSpot?.();
+    };
+    this.rec.onStateChange = (on) => this.onLive?.(on);
+    if (this.rec instanceof LocalSpeechToText) {
+      this.rec.spotWhile = () => !!this.spotWhile?.();
+      this.rec.isWake = hasWakePhrase;
+      this.rec.onSpot = () => this.onSpot?.();
+    }
     (this.rec as { onLevel?: (l: number) => void }).onLevel = (l) => this.onLevel?.(l);
     this.rec.onError = (kind) => {
       if (kind === "other" && engine === "server") return this.onError?.("other");
@@ -68,6 +86,11 @@ export class WakeListener {
   /** True while the background microphone is really open. */
   get active() {
     return this.running;
+  }
+
+  /** The visitor is speaking, or was a moment ago and the words are not known yet. */
+  get hearing() {
+    return this.rec instanceof LocalSpeechToText && this.rec.hearing;
   }
 
   start() {

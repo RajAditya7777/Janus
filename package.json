@@ -12,7 +12,8 @@
     "stt:stop": "sh scripts/colab/start.sh stop",
     "lint": "eslint",
     "check:pet": "tsx scripts/check-companion.ts",
-    "voice": "sh scripts/colab/start.sh voice"
+    "voice": "sh scripts/colab/start.sh voice",
+    "voice:save": "sh scripts/voice/save-lines.sh"
   },
   "dependencies": {
     "@types/three": "^0.187.0",

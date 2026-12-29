@@ -35,7 +35,8 @@ export class VoiceActivityDetector {
     } else if (this.speaking) {
       this.silenceMs += frameMs;
     } else {
-      this.speechMs = 0; // a click or a cough, not speech
+      // A click or a cough fades out again; one quiet moment inside a soft "yes" doesn't lose the word.
+      this.speechMs = Math.max(0, this.speechMs - frameMs);
     }
     if (this.speaking) {
       if (this.silenceMs >= this.opts.endSilenceMs || this.speechMs + this.silenceMs >= this.opts.maxUtteranceMs) {
@@ -45,6 +46,11 @@ export class VoiceActivityDetector {
       return "speaking";
     }
     return "idle";
+  }
+
+  /** Someone is still talking and it matters: start the maximum-length count again. */
+  extend() {
+    this.speechMs = this.opts.minSpeechMs;
   }
 
   reset() {
@@ -192,6 +198,9 @@ import { dbg } from "./debug";
 /** Fired when the browser refuses to play Jano's voice until the visitor clicks, taps or presses a key. */
 export const AUDIO_BLOCKED_EVENT = "companion:audio-blocked";
 
+/** 50 ms of silence (8 kHz, 8-bit WAV): enough to unlock an <audio> element inside a click. */
+const SILENCE = `data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACA${"gICA".repeat(133)}`;
+
 /**
  * Neural TTS via /api/tts (local Kokoro or a provider), with automatic fallback to the browser
  * voice if the server call fails, so a hiccup degrades the voice quality, never the conversation.
@@ -223,10 +232,53 @@ export class ServerTextToSpeech implements TextToSpeech {
     return p;
   }
 
+  /**
+   * Background preparation runs two requests at a time. Browsers allow only six connections to a site:
+   * a tour preparing all its lines at once would leave none for the microphone ("Okay Jano" would wait
+   * behind them) or for the line Jano has to say right now.
+   */
+  private waiting: string[] = [];
+  private preparing = 0;
+  private pump() {
+    while (this.preparing < 2 && this.waiting.length) {
+      const t = this.waiting.shift()!;
+      if (this.audio.has(t)) continue;
+      this.preparing++;
+      this.fetchAudio(t, true)
+        .catch(() => {})
+        .finally(() => {
+          this.preparing--;
+          this.pump();
+        });
+    }
+  }
+
   /** Get a line ready in the background (its first sentences), so it starts without a pause later. */
   prefetch(text: string, sentences = 2) {
     if (this.muted || !text.trim()) return;
-    for (const part of splitForSpeech(text).slice(0, sentences)) this.fetchAudio(part, true).catch(() => {});
+    for (const part of splitForSpeech(text).slice(0, sentences)) if (!this.audio.has(part) && !this.waiting.includes(part)) this.waiting.push(part);
+    if (this.waiting.length > 16) this.waiting.splice(0, this.waiting.length - 16);
+    this.pump();
+  }
+
+  /**
+   * Every line plays through this one <audio> element. `prime()` runs inside the visitor's first click
+   * and plays a moment of silence through it, which unlocks it for good: Safari otherwise refuses each
+   * new element that isn't started by a click.
+   */
+  private el: HTMLAudioElement | null = null;
+  private playId = 0;
+  private element() {
+    return (this.el ??= new Audio());
+  }
+  prime() {
+    const audio = this.element();
+    if (audio.src) return; // already unlocked, or waiting for this very click to say a line
+    audio.src = SILENCE;
+    audio.play().then(
+      () => dbg("audio unlocked by the click"),
+      (e: unknown) => dbg(`audio unlock failed: ${(e as { name?: string })?.name}`),
+    );
   }
   private resolveCurrent: (() => void) | null = null;
   private abort: AbortController | null = null;
@@ -297,30 +349,48 @@ export class ServerTextToSpeech implements TextToSpeech {
 
   private playElement(blob: Blob, onStart?: (ms: number) => void): Promise<void> {
     const url = URL.createObjectURL(blob);
+    const id = ++this.playId;
     return new Promise<void>((resolve) => {
-      const audio = new Audio(url);
+      const audio = this.element();
+      let forget: (() => void) | null = null;
+      let guard: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guard);
+        forget?.();
+        if (this.playId === id) audio.onplaying = audio.onended = audio.onerror = null;
         URL.revokeObjectURL(url);
         if (this.resolveCurrent === stop) this.resolveCurrent = null;
         resolve();
       };
       const stop = () => {
-        audio.pause();
+        if (this.playId === id) audio.pause();
         done();
       };
-      let forget: (() => void) | null = null;
+      let started = false;
       audio.onplaying = () => {
-        dbg("  <audio> playing");
+        if (started) return;
+        started = true;
+        const ms = Number.isFinite(audio.duration) ? audio.duration * 1000 : 2_000;
+        dbg(`  <audio> playing (${Math.round(ms)}ms)`);
         forget?.();
-        onStart?.(Number.isFinite(audio.duration) ? audio.duration * 1000 : 2_000);
+        // Never hang on a line whose end is not reported (headphones unplugged, output switched).
+        clearTimeout(guard);
+        guard = setTimeout(done, ms + 2_500);
+        onStart?.(ms);
       };
       audio.onended = done;
       audio.onerror = done;
-      this.resolveCurrent = () => {
-        forget?.();
-        stop();
-      };
+      this.resolveCurrent = stop;
+      audio.src = url;
+      guard = setTimeout(() => {
+        dbg("  <audio> never started");
+        done();
+      }, 15_000);
       audio.play().catch((e: unknown) => {
+        if (settled || this.playId !== id) return;
         dbg(`  <audio> play() REFUSED: ${(e as { name?: string })?.name}`);
         if ((e as { name?: string })?.name !== "NotAllowedError") return done();
         // The browser won't play sound until the visitor has clicked, tapped or pressed a key on the
@@ -332,10 +402,7 @@ export class ServerTextToSpeech implements TextToSpeech {
         };
         // Wait for a tap only about as long as the line lasts (24 kHz 16-bit WAV: 48 KB a second), so
         // the conversation keeps its pace and the pup still starts listening on time.
-        const giveUp = setTimeout(() => {
-          forget?.();
-          done();
-        }, Math.min(12_000, Math.max(2_000, (blob.size / 48_000) * 1000 + 800)));
+        const giveUp = setTimeout(done, Math.min(12_000, Math.max(2_000, (blob.size / 48_000) * 1000 + 800)));
         forget = () => {
           clearTimeout(giveUp);
           events.forEach((n) => window.removeEventListener(n, retry, true));
@@ -363,10 +430,16 @@ export class ServerTextToSpeech implements TextToSpeech {
 /** Ask the server what it offers; prefer server engines, fall back to Web Speech. */
 export async function createVoiceEngines(): Promise<{ stt: SpeechToText & { onLevel?: (l: number) => void }; tts: TextToSpeech & { muted: boolean }; kind: { stt: "server" | "browser"; tts: "server" | "browser" } }> {
   let caps = { stt: false, tts: false };
-  try {
-    caps = await fetch("/api/voice").then((r) => r.json());
-  } catch {
-    /* offline → browser engines */
+  // One dropped request right after a refresh must not decide the voice for the whole visit.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch("/api/voice");
+      if (!res.ok) throw new Error(String(res.status));
+      caps = await res.json();
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    }
   }
   const serverStt = new ServerSpeechToText({ continuous: true });
   const useServerStt = caps.stt && serverStt.supported;

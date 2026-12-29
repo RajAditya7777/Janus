@@ -10,7 +10,9 @@ const ALLOWED = /^audio\/(webm|ogg|mp4|mpeg|wav|x-wav|m4a|aac)(;.*)?$/;
 
 /** Browser audio → text. The provider key stays on the server. */
 export async function POST(req: Request) {
-  const rl = limiter("stt", { burst: 6, perMinute: 20 }).take(clientKey(req));
+  // An always-on microphone sends a clip for every phrase in the room, and one a second while Jano can be
+  // interrupted. The old limit (20 a minute) ran out in a normal room and left Jano deaf.
+  const rl = limiter("stt", { burst: 40, perMinute: 150 }).take(clientKey(req));
   if (!rl.ok) return tooMany(rl.retryAfterMs);
 
   const cfg = voiceConfigFromEnv();
